@@ -38,6 +38,9 @@ import {
   CloudOff,
   FileText,
   Sparkles,
+  Bot,
+  Send,
+  ExternalLink,
 } from 'lucide-react';
 
 // =====================================================================
@@ -213,6 +216,177 @@ const DEFAULT_TEMPLATE_AR =
 
 const DEFAULT_TEMPLATE_EN =
   'Hello {patientName},\nThis is a reminder of your dental appointment at {clinicName} on {date} at {time}.\nPlease reply to confirm or reschedule. Wishing you great health!';
+
+const DEFAULT_AI_SERVICES_AR = `• الكشف والاستشارة الأولية: 10,000 د.ع
+• تنظيف وتلميع الأسنان وإزالة التكلسات: 35,000 د.ع
+• حشوة ضوئية تجميلية: 40,000 - 60,000 د.ع
+• حشوة جذر (سحب عصب): 100,000 - 150,000 د.ع
+• تغليف زركون ألماني للسن الواحد: 125,000 د.ع
+• قلع سن عادي / جراحي: 25,000 - 75,000 د.ع
+• أيام الدوام: السبت إلى الخميس (الجمعة عطلة)
+• الحالات الطارئة والألم الشديد: نستقبلها يومياً ضمن أوقات الدوام`;
+
+const PATIENT_AI_PORTAL_SQL = `-- ClinicFlow Iraq — Per-Clinic Patient AI Receptionist & Online Booking Upgrade
+alter table public.clinics add column if not exists ai_services_info text default '';
+alter table public.clinics add column if not exists ai_welcome_msg text default '';
+alter table public.clinics add column if not exists ai_enabled boolean not null default true;
+
+create or replace function public.get_public_clinic_portal(p_clinic_id uuid)
+returns jsonb
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  c record;
+begin
+  select
+    id, name, owner_name, phone, city, address,
+    preferred_language, default_duration, open_time, close_time,
+    coalesce(ai_services_info, '') as ai_services_info,
+    coalesce(ai_welcome_msg, '') as ai_welcome_msg,
+    coalesce(ai_enabled, true) as ai_enabled,
+    subscription_status, subscription_end
+  into c
+  from public.clinics
+  where id = p_clinic_id;
+
+  if not found then
+    return null;
+  end if;
+
+  return jsonb_build_object(
+    'id', c.id,
+    'name', c.name,
+    'ownerName', c.owner_name,
+    'phone', c.phone,
+    'city', c.city,
+    'address', coalesce(c.address, ''),
+    'language', coalesce(c.preferred_language, 'ar'),
+    'defaultDuration', coalesce(c.default_duration, 30),
+    'openTime', coalesce(c.open_time, '09:00'),
+    'closeTime', coalesce(c.close_time, '20:00'),
+    'aiServicesInfo', c.ai_services_info,
+    'aiWelcomeMsg', c.ai_welcome_msg,
+    'aiEnabled', c.ai_enabled,
+    'isActive', (c.subscription_status <> 'suspended')
+  );
+end;
+$$;
+
+create or replace function public.get_public_busy_slots(p_clinic_id uuid, p_date text)
+returns jsonb
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  slots jsonb;
+begin
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'time', left(appointment_time, 5),
+        'duration', coalesce(duration_minutes, 30)
+      )
+    ),
+    '[]'::jsonb
+  )
+  into slots
+  from public.appointments
+  where clinic_id = p_clinic_id
+    and appointment_date = p_date
+    and status not in ('cancelled', 'missed');
+
+  return slots;
+end;
+$$;
+
+create or replace function public.book_public_patient_appointment(
+  p_clinic_id uuid,
+  p_full_name text,
+  p_phone text,
+  p_date text,
+  p_time text,
+  p_type text,
+  p_notes text default ''
+)
+returns jsonb
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  v_clinic record;
+  v_patient_id uuid;
+  v_apt_id uuid;
+  v_clean_phone text := trim(p_phone);
+  v_dur integer;
+  v_conflict boolean;
+begin
+  select id, name, phone, default_duration, subscription_status
+  into v_clinic
+  from public.clinics
+  where id = p_clinic_id;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Clinic not found');
+  end if;
+
+  if v_clinic.subscription_status = 'suspended' then
+    return jsonb_build_object('ok', false, 'error', 'Clinic booking temporarily unavailable');
+  end if;
+
+  v_dur := coalesce(v_clinic.default_duration, 30);
+
+  select exists (
+    select 1
+    from public.appointments
+    where clinic_id = p_clinic_id
+      and appointment_date = p_date
+      and left(appointment_time, 5) = left(p_time, 5)
+      and status not in ('cancelled', 'missed')
+  ) into v_conflict;
+
+  if v_conflict then
+    return jsonb_build_object('ok', false, 'error', 'TIME_CONFLICT');
+  end if;
+
+  select id into v_patient_id
+  from public.patients
+  where clinic_id = p_clinic_id
+    and regexp_replace(phone, '\D', '', 'g') = regexp_replace(v_clean_phone, '\D', '', 'g')
+  limit 1;
+
+  if v_patient_id is null then
+    insert into public.patients (clinic_id, full_name, phone, notes)
+    values (p_clinic_id, trim(p_full_name), v_clean_phone, 'حجز أونلاين عبر المساعد الذكي')
+    returning id into v_patient_id;
+  end if;
+
+  insert into public.appointments (
+    clinic_id, patient_id, appointment_date, appointment_time,
+    duration_minutes, appointment_type, status, notes
+  )
+  values (
+    p_clinic_id, v_patient_id, p_date, left(p_time, 5),
+    v_dur, coalesce(nullif(trim(p_type), ''), 'كشف واستشارة'),
+    'scheduled',
+    trim(coalesce(p_notes, '') || ' (حجز إلكتروني)')
+  )
+  returning id into v_apt_id;
+
+  insert into public.activities (clinic_id, text_ar, text_en)
+  values (
+    p_clinic_id,
+    'حجز إلكتروني جديد عبر المساعد الذكي: ' || trim(p_full_name) || ' (' || p_date || ' • ' || left(p_time, 5) || ')',
+    'New AI Online Booking: ' || trim(p_full_name) || ' (' || p_date || ' • ' || left(p_time, 5) || ')'
+  );
+
+  return jsonb_build_object('ok', true, 'appointmentId', v_apt_id);
+end;
+$$;
+
+grant execute on function public.get_public_clinic_portal(uuid) to anon, authenticated;
+grant execute on function public.get_public_busy_slots(uuid, text) to anon, authenticated;
+grant execute on function public.book_public_patient_appointment(uuid, text, text, text, text, text, text) to anon, authenticated;`;
 
 const SUPABASE_SQL_SCHEMA = `-- ClinicFlow Iraq — Cloud Sync PostgreSQL + RLS Schema (Supabase)
 create extension if not exists "pgcrypto";
@@ -417,6 +591,9 @@ function mapClinicFromDb(row) {
     closeTime: row.close_time || '20:00',
     templateAr: row.template_ar || DEFAULT_TEMPLATE_AR,
     templateEn: row.template_en || DEFAULT_TEMPLATE_EN,
+    aiServicesInfo: row.ai_services_info || DEFAULT_AI_SERVICES_AR,
+    aiWelcomeMsg: row.ai_welcome_msg || '',
+    aiEnabled: row.ai_enabled !== false,
     plan: PLANS[row.plan] ? row.plan : 'professional',
     subscriptionStatus: row.subscription_status || 'trial',
     subscriptionStart: row.subscription_start || getTodayStr(),
@@ -498,6 +675,9 @@ function createDemoDataset() {
         closeTime: '20:00',
         templateAr: DEFAULT_TEMPLATE_AR,
         templateEn: DEFAULT_TEMPLATE_EN,
+        aiServicesInfo: DEFAULT_AI_SERVICES_AR,
+        aiWelcomeMsg: '',
+        aiEnabled: true,
         plan: 'professional',
         subscriptionStatus: 'trial',
         subscriptionStart: today,
@@ -603,7 +783,654 @@ function createDemoDataset() {
   };
 }
 
+
+// =====================================================================
+// PER-CLINIC SMART AI RECEPTIONIST & PUBLIC PATIENT BOOKING PORTAL
+// (Answers strictly for THAT clinic & connects strictly to THAT clinic's phone)
+// =====================================================================
+function generateClinicAiReply(questionRaw, clinic, lang = 'ar') {
+  const q = normalizeDigits(questionRaw || '').trim().toLowerCase();
+  const cityObj = IRAQI_CITIES.find((c) => c.value === clinic.city);
+  const cityName = lang === 'ar' ? cityObj?.ar || clinic.city : cityObj?.en || clinic.city;
+  const servicesBlock = (clinic.aiServicesInfo || DEFAULT_AI_SERVICES_AR).trim();
+  const openT = clinic.openTime || '09:00';
+  const closeT = clinic.closeTime || '20:00';
+  const addr = clinic.address
+    ? `${cityName} - ${clinic.address}`
+    : cityName;
+
+  // Match specific procedure lines inside the dentist's custom services list
+  const serviceLines = servicesBlock
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const procedureKeywords = [
+    { keys: ['تنظيف', 'تلميع', 'تكلس', 'جير', 'لثة', 'لثه', 'clean', 'scal'], labelAr: 'تنظيف الأسنان واللثة' },
+    { keys: ['عصب', 'جذر', 'سحب', 'root', 'canal'], labelAr: 'سحب العصب وحشوة الجذر' },
+    { keys: ['حشو', 'حشوة', 'حشوه', 'تجميل', 'ضوئي', 'fill'], labelAr: 'الحشوات التجميلية' },
+    { keys: ['زركون', 'تغليف', 'تاج', 'تركيب', 'ابتسامة', 'هوليود', 'zircon', 'crown', 'veneer'], labelAr: 'التغليف والزركون' },
+    { keys: ['قلع', 'خلع', 'ضرس', 'عقل', 'extract', 'wisdom'], labelAr: 'قلع الأسنان' },
+    { keys: ['تقويم', 'شفاف', 'ortho', 'brace'], labelAr: 'تقويم الأسنان' },
+    { keys: ['زراعة', 'زرع', 'implant'], labelAr: 'زراعة الأسنان' },
+    { keys: ['تبييض', 'ليزر', 'whiten', 'bleach'], labelAr: 'تبييض الأسنان' },
+    { keys: ['كشف', 'فحص', 'استشار', 'معاين', 'check', 'consult'], labelAr: 'الكشف والاستشارة' },
+  ];
+
+  // 1. Emergency / Pain / Toothache
+  if (/(ألم|الم|وجع|طوارئ|ورم|انتفاخ|خراج|نزيف|ضرسي يوجعني|اسناني توجعني|pain|hurt|emergenc|swell|toothache)/.test(q)) {
+    return lang === 'ar'
+      ? `سلامتك ألف سلامة! في (${clinic.name}) نعطي أولوية للحالات الطارئة والألم الشديد ضمن أوقات الدوام (${openT} - ${closeT}).\n\n• يمكنك الضغط على تبويب (حجز موعد أونلاين) بالأعلى لحجز أقرب وقت متاح اليوم.\n• أو تواصل مباشرة مع واتساب العيادة على الرقم (${clinic.phone}) لإرسال صورة الأشعة أو ترتيب دخولك السريع.`
+      : `Wishing you immediate relief! At (${clinic.name}), we prioritize urgent dental pain during clinic hours (${openT} - ${closeT}). You can book the earliest slot today in the "Book Online" tab above, or message the clinic directly on WhatsApp at (${clinic.phone}).`;
+  }
+
+  // 2. Specific procedure match from clinic's custom price/service text
+  for (const pk of procedureKeywords) {
+    if (pk.keys.some((k) => q.includes(k))) {
+      const matchedLines = serviceLines.filter((line) =>
+        pk.keys.some((k) => line.toLowerCase().includes(k))
+      );
+      if (matchedLines.length > 0) {
+        return lang === 'ar'
+          ? `بخصوص استفسارك في (${clinic.name}):\n${matchedLines.join('\n')}\n\nللحجز المباشر اضغط (حجز موعد أونلاين) بالأعلى، أو راسل واتساب العيادة على (${clinic.phone}).`
+          : `Regarding your inquiry at (${clinic.name}):\n${matchedLines.join('\n')}\n\nTap "Book Online" above to reserve your visit, or WhatsApp the clinic at (${clinic.phone}).`;
+      }
+    }
+  }
+
+  // 3. General Prices / Costs / Installments
+  if (/(سعر|اسعار|أسعار|تكلف|كم|بيش|شكد|قائمة|اقساط|أقساط|دفع|فلوس|price|cost|how much|fee|installment)/.test(q)) {
+    return lang === 'ar'
+      ? `قائمة الخدمات والأسعار المعتمدة في (${clinic.name}):\n\n${servicesBlock}\n\n*(ملاحظة: الخطة العلاجية النهائية تحدد بعد فحص الطبيب ${clinic.ownerName}).* يمكنك حجز موعدك الآن من زر (حجز موعد أونلاين)!`
+      : `Here are the services & fees at (${clinic.name}):\n\n${servicesBlock}\n\n*(Final treatment plan is confirmed after examination by ${clinic.ownerName}).* You can reserve an appointment directly using the "Book Online" tab above!`;
+  }
+
+  // 4. Location / Address / Where
+  if (/(موقع|عنوان|وين|أين|اين|مكان|محافظة|منطقة|شارع|فرع|قرب|خريطة|locat|address|where|city|map)/.test(q)) {
+    return lang === 'ar'
+      ? `عنوان (${clinic.name}):\n📍 ${addr}\n👨‍⚕️ بإشراف: ${clinic.ownerName}\n📞 هاتف وواتساب العيادة: ${clinic.phone}\n\nيسعدنا استقبالكم يومياً من الساعة ${openT} إلى ${closeT}.`
+      : `(${clinic.name}) Location:\n📍 ${addr}\n👨‍⚕️ Doctor: ${clinic.ownerName}\n📞 Clinic Phone & WhatsApp: ${clinic.phone}\n\nOpen from ${openT} to ${closeT}.`;
+  }
+
+  // 5. Working Hours / Days / Friday / Open
+  if (/(دوام|وقت|اوقات|أوقات|ساع|متى|تفتح|يفتح|مفتوح|عطلة|جمعة|خميس|سبت|hour|open|close|time|when|friday)/.test(q)) {
+    const dayLines = serviceLines.filter((l) => /(دوام|جمعة|سبت|أحد|خميس|عطلة|يوم)/.test(l));
+    return lang === 'ar'
+      ? `أوقات الدوام في (${clinic.name}):\n⏰ من الساعة ${openT} صباحاً حتى ${closeT} مساءً.\n${dayLines.length ? dayLines.join('\n') + '\n' : ''}يمكنك اختيار اليوم والساعة المناسبة لك فوراً من قسم (حجز موعد أونلاين) بالأعلى.`
+      : `Working hours at (${clinic.name}):\n⏰ ${openT} to ${closeT}.\n${dayLines.length ? dayLines.join('\n') + '\n' : ''}You can pick your preferred date and time slot in the "Book Online" tab above.`;
+  }
+
+  // 6. Booking / Appointment request
+  if (/(حجز|موعد|احجز|اريد اجي|مراجعة|زيارة|book|appoint|reserv|schedule|visit)/.test(q)) {
+    return lang === 'ar'
+      ? `أهلاً بك! لحجز موعدك في (${clinic.name}) خلال ثوانٍ:\n1. اضغط على زر (حجز موعد أونلاين 📅) في أعلى هذه الصفحة.\n2. اختر التاريخ والوقت المتاح واكتب اسمك ورقم هاتفك.\nسيصل حجزك فوراً إلى نظام العيادة لدى (${clinic.ownerName})!`
+      : `To book your appointment at (${clinic.name}) in seconds:\n1. Tap the "Book Online 📅" tab at the top of this page.\n2. Pick your preferred date & available time slot and enter your name & phone.\nYour booking appears live in (${clinic.ownerName})'s clinic schedule!`;
+  }
+
+  // 7. Doctor Name / Credentials / Phone / WhatsApp
+  if (/(دكتور|طبيب|منو|اسم|رقم|هاتف|تلفون|واتس|موبايل|doctor|dentist|phone|whatsapp|contact|call)/.test(q)) {
+    return lang === 'ar'
+      ? `(${clinic.name}) بإشراف (${clinic.ownerName}).\n📞 رقم هاتف وواتساب العيادة المباشر: ${clinic.phone}\n📍 العنوان: ${addr}\n⏰ الدوام: ${openT} - ${closeT}`
+      : `(${clinic.name}) — ${clinic.ownerName}.\n📞 Direct Clinic Phone & WhatsApp: ${clinic.phone}\n📍 Address: ${addr}\n⏰ Hours: ${openT} - ${closeT}`;
+  }
+
+  // 8. Greeting / Default comprehensive clinic summary
+  return lang === 'ar'
+    ? `أهلاً وسهلاً بك في المساعد الذكي لـ (${clinic.name}) 🦷\nبإشراف: ${clinic.ownerName}\n\n📍 العنوان: ${addr}\n⏰ أوقات الدوام: ${openT} - ${closeT}\n📞 هاتف العيادة: ${clinic.phone}\n\nيمكنني إجابتك فوراً عن (الأسعار والخدمات، أوقات الدوام، الموقع، أو الحالات الطارئة)، أو اضغط (حجز موعد أونلاين) بالأعلى لتثبيت موعدك مباشرة!`
+    : `Welcome to (${clinic.name})'s AI Receptionist 🦷\nDoctor: ${clinic.ownerName}\n\n📍 Address: ${addr}\n⏰ Hours: ${openT} - ${closeT}\n📞 Clinic Phone: ${clinic.phone}\n\nAsk me about our treatments & fees, working hours, location, or tap "Book Online" above to schedule your appointment!`;
+}
+
+function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, onExitPreview = null }) {
+  const [portalLang, setPortalLang] = useState('ar');
+  const [clinicInfo, setClinicInfo] = useState(demoClinicFallback);
+  const [loading, setLoading] = useState(!demoClinicFallback);
+  const [notFound, setNotFound] = useState(false);
+  const [portalTab, setPortalTab] = useState('chat'); // chat | book
+
+  const [messages, setMessages] = useState([]);
+  const [chatInput, setChatInput] = useState('');
+
+  const today = getTodayStr();
+  const [bookForm, setBookForm] = useState({
+    fullName: '',
+    phone: '',
+    date: today,
+    time: '10:00',
+    type: 'كشف واستشارة',
+    notes: '',
+  });
+  const [busySlots, setBusySlots] = useState([]);
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const [bookingResult, setBookingResult] = useState(null); // { ok, msg }
+  const chatEndRef = useRef(null);
+
+  const pT = useCallback((ar, en) => (portalLang === 'ar' ? ar : en), [portalLang]);
+  const isRTL = portalLang === 'ar';
+
+  useEffect(() => {
+    if (demoClinicFallback) {
+      setClinicInfo(demoClinicFallback);
+      setPortalLang(demoClinicFallback.language || 'ar');
+      setLoading(false);
+      return;
+    }
+    if (!supabase || !clinicIdParam) {
+      setNotFound(true);
+      setLoading(false);
+      return;
+    }
+    (async () => {
+      setLoading(true);
+      try {
+        const { data, error } = await supabase.rpc('get_public_clinic_portal', {
+          p_clinic_id: clinicIdParam,
+        });
+        if (error || !data) {
+          setNotFound(true);
+        } else {
+          setClinicInfo(data);
+          setPortalLang(data.language || 'ar');
+        }
+      } catch (e) {
+        setNotFound(true);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [clinicIdParam, demoClinicFallback]);
+
+  // Initialize first AI welcome message once clinic loads
+  useEffect(() => {
+    if (!clinicInfo) return;
+    const customWelcome = (clinicInfo.aiWelcomeMsg || '').trim();
+    const firstText =
+      customWelcome ||
+      (portalLang === 'ar'
+        ? `مرحباً بك في (${clinicInfo.name}) 🦷\nأنا المساعد الذكي للعيادة (بإشراف ${clinicInfo.ownerName}). اسألني عن الأسعار، أوقات الدوام، العنوان، أو اضغط (حجز موعد أونلاين) لحجز موعدك مباشرة!`
+        : `Welcome to (${clinicInfo.name}) 🦷\nI am the clinic's AI Receptionist (${clinicInfo.ownerName}). Ask me about prices, working hours, location, or tap "Book Online" to schedule your visit!`);
+
+    setMessages([{ id: 'welcome', sender: 'ai', text: firstText }]);
+  }, [clinicInfo, portalLang]);
+
+  // Load taken slots for chosen date so patients only pick free times
+  useEffect(() => {
+    if (!clinicInfo || !supabase || demoClinicFallback) return;
+    (async () => {
+      const { data } = await supabase.rpc('get_public_busy_slots', {
+        p_clinic_id: clinicInfo.id,
+        p_date: bookForm.date,
+      });
+      if (Array.isArray(data)) {
+        setBusySlots(data.map((s) => s.time));
+      }
+    })();
+  }, [clinicInfo, bookForm.date, demoClinicFallback]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  const availableTimeSlots = useMemo(() => {
+    if (!clinicInfo) return ['10:00', '10:30', '11:00', '11:30', '16:00', '16:30', '17:00', '17:30'];
+    const startM = timeToMinutes(clinicInfo.openTime || '09:00');
+    const endM = timeToMinutes(clinicInfo.closeTime || '20:00');
+    const step = Number(clinicInfo.defaultDuration) || 30;
+    const list = [];
+    for (let m = startM; m + step <= endM; m += step) {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      list.push(`${hh}:${mm}`);
+    }
+    return list.length > 0 ? list : ['10:00', '11:00', '16:00', '17:00'];
+  }, [clinicInfo]);
+
+  const sendQuestion = (qText) => {
+    const clean = (qText ?? chatInput).trim();
+    if (!clean || !clinicInfo) return;
+    const userMsg = { id: 'u_' + Date.now(), sender: 'user', text: clean };
+    const aiReply = generateClinicAiReply(clean, clinicInfo, portalLang);
+    const botMsg = { id: 'a_' + (Date.now() + 1), sender: 'ai', text: aiReply };
+    setMessages((prev) => [...prev, userMsg, botMsg]);
+    setChatInput('');
+  };
+
+  const launchClinicDirectWhatsApp = (customText = '') => {
+    if (!clinicInfo) return;
+    const cleanPhone = formatIraqiWhatsAppPhone(clinicInfo.phone);
+    if (!cleanPhone) return;
+    const msg =
+      customText ||
+      (portalLang === 'ar'
+        ? `مرحباً (${clinicInfo.name})، لدي استفسار بخصوص موعد علاج الأسنان.`
+        : `Hello (${clinicInfo.name}), I have a question regarding a dental appointment.`);
+    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const handlePublicBookSubmit = async (e) => {
+    e.preventDefault();
+    if (!clinicInfo) return;
+    setBookingResult(null);
+
+    if (!bookForm.fullName.trim() || !bookForm.phone.trim()) {
+      setBookingResult({
+        ok: false,
+        msg: pT('يرجى كتابة الاسم الكامل ورقم الهاتف', 'Please enter your full name and phone number'),
+      });
+      return;
+    }
+
+    if (demoClinicFallback) {
+      setBookingResult({
+        ok: true,
+        msg: pT(
+          'تم استلام حجزك بنجاح (معاينة)! في الرابط الحقيقي للعيادة ينزل الموعد مباشرة في جدول مواعيد الطبيب.',
+          'Booking preview successful! On your live link, this saves straight into your clinic appointments.'
+        ),
+      });
+      return;
+    }
+
+    setBookingBusy(true);
+    try {
+      const { data, error } = await supabase.rpc('book_public_patient_appointment', {
+        p_clinic_id: clinicInfo.id,
+        p_full_name: bookForm.fullName.trim(),
+        p_phone: normalizeDigits(bookForm.phone).trim(),
+        p_date: bookForm.date,
+        p_time: bookForm.time,
+        p_type: bookForm.type,
+        p_notes: bookForm.notes,
+      });
+
+      if (error || !data?.ok) {
+        const isConflict = data?.error === 'TIME_CONFLICT';
+        setBookingResult({
+          ok: false,
+          msg: isConflict
+            ? pT('هذا الوقت محجوز مسبقاً، يرجى اختيار ساعة أخرى متاحة.', 'This time slot is already taken, please choose another time.')
+            : pT(
+                'تعذر إتمام الحجز التلقائي — يمكنك إرسال الحجز مباشرة لواتساب العيادة بالزر أدناه.',
+                'Could not auto-book — tap the WhatsApp button below to send your booking directly to the clinic.'
+              ),
+        });
+        return;
+      }
+
+      setBusySlots((prev) => [...prev, bookForm.time]);
+      setBookingResult({
+        ok: true,
+        msg: pT(
+          `تم تثبيت حجزك في (${clinicInfo.name}) بتاريخ ${bookForm.date} الساعة ${bookForm.time}! يمكنك أيضاً إرسال تأكيد سريع لواتساب العيادة أدناه.`,
+          `Your appointment at (${clinicInfo.name}) on ${bookForm.date} at ${bookForm.time} is confirmed!`
+        ),
+      });
+    } finally {
+      setBookingBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center" dir={isRTL ? 'rtl' : 'ltr'}>
+        <div className="w-14 h-14 rounded-2xl bg-[#0f2942] text-white flex items-center justify-center text-2xl shadow-lg mb-3 animate-pulse">
+          🦷
+        </div>
+        <p className="text-sm font-bold text-[#0f2942]">جاري فتح المساعد الذكي للعيادة...</p>
+      </div>
+    );
+  }
+
+  if (notFound || !clinicInfo) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center space-y-3" dir="rtl">
+        <AlertCircle className="w-10 h-10 text-rose-500" />
+        <h2 className="text-lg font-bold text-[#0f2942]">رابط العيادة غير متاح حالياً</h2>
+        <p className="text-xs text-slate-500 max-w-sm">
+          يرجى التأكد من نسخ الرابط الكامل للعيادة (أو تشغيل كود SQL الخاص بالمساعد الذكي في Supabase).
+        </p>
+      </div>
+    );
+  }
+
+  const cityObj = IRAQI_CITIES.find((c) => c.value === clinicInfo.city);
+  const cityLabel = portalLang === 'ar' ? cityObj?.ar || clinicInfo.city : cityObj?.en || clinicInfo.city;
+
+  const quickChips =
+    portalLang === 'ar'
+      ? [
+          'ما هي الأسعار والخدمات؟ 💰',
+          'متى أوقات الدوام؟ ⏰',
+          'أين موقع وعنوان العيادة؟ 📍',
+          'عندي ألم شديد / حالة طارئة 🦷',
+        ]
+      : [
+          'Prices & Services 💰',
+          'Working Hours ⏰',
+          'Clinic Location 📍',
+          'Urgent Toothache 🦷',
+        ];
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-slate-100 to-slate-50 flex flex-col items-center p-3 sm:p-6" dir={isRTL ? 'rtl' : 'ltr'}>
+      <div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden flex flex-col">
+        {/* Preview Exit Banner if Dentist opened preview from inside Settings */}
+        {onExitPreview && (
+          <div className="bg-amber-500 text-white px-4 py-2 text-xs font-bold flex items-center justify-between">
+            <span>{pT('معاينة صفحة المريض والمساعد الذكي الخاصة بعيادتك', 'Previewing Your Clinic Patient AI Page')}</span>
+            <button
+              type="button"
+              onClick={onExitPreview}
+              className="px-2.5 py-1 rounded-lg bg-white text-amber-900 font-bold"
+            >
+              {pT('العودة للوحة العيادة', 'Back to Dashboard')}
+            </button>
+          </div>
+        )}
+
+        {/* Clinic Branded Header (ONLY THIS CLINIC'S NAME & PHONE) */}
+        <div className="bg-gradient-to-r from-[#0f2942] to-teal-800 text-white p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl shrink-0">
+                🦷
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="font-bold text-base sm:text-lg">{clinicInfo.name}</h1>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 font-bold">
+                    ● {pT('رد فوري', 'Online')}
+                  </span>
+                </div>
+                <p className="text-xs text-teal-200">{clinicInfo.ownerName}</p>
+                <p className="text-[11px] text-slate-200 mt-0.5">
+                  📍 {cityLabel} {clinicInfo.address ? `• ${clinicInfo.address}` : ''} | ⏰ {clinicInfo.openTime} - {clinicInfo.closeTime}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPortalLang(portalLang === 'ar' ? 'en' : 'ar')}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold shrink-0"
+            >
+              {portalLang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+          </div>
+
+          {/* Tab Switcher: AI Receptionist vs Online Booking + Direct Clinic WhatsApp */}
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setPortalTab('chat')}
+              className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                portalTab === 'chat' ? 'bg-white text-[#0f2942] shadow-sm' : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              <Bot className="w-4 h-4" />
+              <span>{pT('المساعد الذكي', 'AI Chat')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPortalTab('book')}
+              className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                portalTab === 'book' ? 'bg-teal-400 text-[#0f2942] shadow-sm' : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              <CalendarPlus className="w-4 h-4" />
+              <span>{pT('حجز موعد أونلاين', 'Book Online')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => launchClinicDirectWhatsApp()}
+              className="py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white transition"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{pT('واتساب العيادة', 'Clinic WhatsApp')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* TAB 1: AI RECEPTIONIST CHAT */}
+        {portalTab === 'chat' && (
+          <div className="flex flex-col h-[480px]">
+            <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-slate-50">
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs sm:text-sm whitespace-pre-line leading-relaxed shadow-sm ${
+                      m.sender === 'user'
+                        ? 'bg-[#0f2942] text-white rounded-br-sm'
+                        : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Quick Question Chips */}
+            <div className="px-3 py-2 bg-white border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+              {quickChips.map((chip, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => sendQuestion(chip)}
+                  className="px-3 py-1.5 rounded-full bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+
+            {/* Chat Input */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendQuestion();
+              }}
+              className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder={pT('اكتب سؤالك هنا (مثال: كم سعر تنظيف الأسنان؟)...', 'Type your question (e.g. teeth cleaning price?)...')}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shrink-0"
+              >
+                <Send className="w-4 h-4" />
+                <span>{pT('إرسال', 'Send')}</span>
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 2: DIRECT PATIENT ONLINE APPOINTMENT BOOKING */}
+        {portalTab === 'book' && (
+          <form onSubmit={handlePublicBookSubmit} className="p-5 space-y-4">
+            <div>
+              <h3 className="font-bold text-base text-[#0f2942]">
+                {pT(`حجز موعد مباشر في ${clinicInfo.name}`, `Book Appointment at ${clinicInfo.name}`)}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {pT(
+                  'اختر الموعد المناسب لك وسيصل فوراً إلى جدول مواعيد الطبيب في العيادة.',
+                  'Pick an available slot — it goes directly into the dentist schedule.'
+                )}
+              </p>
+            </div>
+
+            {bookingResult && (
+              <div
+                className={`p-4 rounded-2xl border text-xs space-y-2.5 ${
+                  bookingResult.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <p className="font-bold leading-relaxed">{bookingResult.msg}</p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchClinicDirectWhatsApp(
+                      portalLang === 'ar'
+                        ? `مرحباً (${clinicInfo.name})، قمت بحجز موعد باسم (${bookForm.fullName}) ليوم ${bookForm.date} الساعة ${bookForm.time} (${bookForm.type}).`
+                        : `Hello (${clinicInfo.name}), I booked an appointment under (${bookForm.fullName}) for ${bookForm.date} at ${bookForm.time} (${bookForm.type}).`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{pT(`إرسال إشعار الحجز لواتساب العيادة (${clinicInfo.phone})`, 'Notify Clinic on WhatsApp')}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {pT('اسمك الكامل *', 'Your Full Name *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={bookForm.fullName}
+                  onChange={(e) => setBookForm({ ...bookForm, fullName: e.target.value })}
+                  placeholder={pT('مثال: علي حسين...', 'e.g. Ali Hussein')}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {pT('رقم هاتفك (واتساب) *', 'Your Phone (WhatsApp) *')}
+                </label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  required
+                  value={bookForm.phone}
+                  onChange={(e) => setBookForm({ ...bookForm, phone: e.target.value })}
+                  placeholder="0770..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {pT('تاريخ الموعد', 'Preferred Date')}
+                </label>
+                <input
+                  type="date"
+                  min={today}
+                  required
+                  value={bookForm.date}
+                  onChange={(e) => setBookForm({ ...bookForm, date: e.target.value || today })}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {pT('سبب المراجعة / العلاج', 'Reason for Visit')}
+                </label>
+                <select
+                  value={bookForm.type}
+                  onChange={(e) => setBookForm({ ...bookForm, type: e.target.value })}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                >
+                  <option value="كشف واستشارة">{pT('كشف واستشارة أولية', 'Checkup & Consultation')}</option>
+                  <option value="ألم أسنان / حالة طارئة">{pT('ألم أسنان / حالة طارئة', 'Toothache / Urgent')}</option>
+                  <option value="تنظيف وتلميع الأسنان">{pT('تنظيف وتلميع الأسنان', 'Teeth Cleaning & Scaling')}</option>
+                  <option value="حشوة تجميلية / عصب">{pT('حشوة تجميلية / سحب عصب', 'Filling / Root Canal')}</option>
+                  <option value="تغليف زركون / تجميل">{pT('تغليف زركون / ابتسامة', 'Zirconia Crown / Smile')}</option>
+                  <option value="تقويم الأسنان">{pT('تقويم الأسنان', 'Orthodontics')}</option>
+                  <option value="قلع سن">{pT('قلع سن', 'Tooth Extraction')}</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                {pT('اختر الساعة المتاحة:', 'Select Available Time:')}
+              </label>
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-36 overflow-y-auto p-1">
+                {availableTimeSlots.map((slot) => {
+                  const taken = busySlots.includes(slot);
+                  const selected = bookForm.time === slot && !taken;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={taken}
+                      onClick={() => setBookForm({ ...bookForm, time: slot })}
+                      dir="ltr"
+                      className={`py-2 rounded-xl text-xs font-bold border transition ${
+                        taken
+                          ? 'bg-slate-100 text-slate-400 border-slate-200 line-through cursor-not-allowed'
+                          : selected
+                          ? 'bg-[#0f2942] text-white border-[#0f2942]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-teal-500'
+                      }`}
+                    >
+                      {slot}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {pT('ملاحظة للطبيب (اختياري)', 'Note for Dentist (Optional)')}
+              </label>
+              <input
+                type="text"
+                value={bookForm.notes}
+                onChange={(e) => setBookForm({ ...bookForm, notes: e.target.value })}
+                placeholder={pT('مثال: ألم في الضرس الأيمن السفلي...', 'e.g. Pain in lower right molar...')}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={bookingBusy}
+              className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white font-bold text-sm shadow-sm"
+            >
+              {bookingBusy ? pT('جاري تثبيت الحجز...', 'Booking...') : pT('تأكيد حجز الموعد الآن', 'Confirm Appointment Booking')}
+            </button>
+          </form>
+        )}
+
+        {/* Footer strictly showing THIS clinic's direct contact */}
+        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+          <span>
+            📞 {pT('هاتف العيادة:', 'Clinic Phone:')} <strong dir="ltr">{clinicInfo.phone}</strong>
+          </span>
+          <span>Powered by ClinicFlow Iraq</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ClinicFlowIraq() {
+  const publicClinicIdParam = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('clinic') || null;
+  }, []);
+  const [previewPatientPortal, setPreviewPatientPortal] = useState(false);
+
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [authUser, setAuthUser] = useState(null);
   const [cloudBooting, setCloudBooting] = useState(IS_CLOUD_CONFIGURED);
@@ -1999,22 +2826,42 @@ I would like to activate/renew my clinic subscription via SuperQi:
     if (supabase && !isDemoMode) {
       setSavingBusy(true);
       try {
-        const { error } = await supabase
+        const basePayload = {
+          name: currentClinic.name,
+          owner_name: currentClinic.ownerName,
+          phone: currentClinic.phone,
+          city: currentClinic.city,
+          address: currentClinic.address || '',
+          preferred_language: lang,
+          default_duration: Number(currentClinic.defaultDuration) || 30,
+          open_time: currentClinic.openTime || '09:00',
+          close_time: currentClinic.closeTime || '20:00',
+          template_ar: currentClinic.templateAr || DEFAULT_TEMPLATE_AR,
+          template_en: currentClinic.templateEn || DEFAULT_TEMPLATE_EN,
+        };
+
+        let { error } = await supabase
           .from('clinics')
           .update({
-            name: currentClinic.name,
-            owner_name: currentClinic.ownerName,
-            phone: currentClinic.phone,
-            city: currentClinic.city,
-            address: currentClinic.address || '',
-            preferred_language: lang,
-            default_duration: Number(currentClinic.defaultDuration) || 30,
-            open_time: currentClinic.openTime || '09:00',
-            close_time: currentClinic.closeTime || '20:00',
-            template_ar: currentClinic.templateAr || DEFAULT_TEMPLATE_AR,
-            template_en: currentClinic.templateEn || DEFAULT_TEMPLATE_EN,
+            ...basePayload,
+            ai_services_info: currentClinic.aiServicesInfo || DEFAULT_AI_SERVICES_AR,
+            ai_welcome_msg: currentClinic.aiWelcomeMsg || '',
+            ai_enabled: currentClinic.aiEnabled !== false,
           })
           .eq('id', currentClinic.id);
+
+        if (error && String(error.message || '').includes('ai_')) {
+          const retry = await supabase.from('clinics').update(basePayload).eq('id', currentClinic.id);
+          error = retry.error;
+          if (!error) {
+            notify(
+              'تم حفظ الإعدادات الأساسية — شغل كود SQL المساعد الذكي لتفعيل حفظ أسعار المساعد الذكي سحابياً',
+              'Saved basic settings — run the AI Portal SQL in Supabase to sync AI prices',
+              'error'
+            );
+            return;
+          }
+        }
 
         if (error) {
           notify(`خطأ في حفظ الإعدادات: ${error.message}`, `Settings error: ${error.message}`, 'error');
@@ -2024,7 +2871,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
         setSavingBusy(false);
       }
     }
-    notify('تم حفظ إعدادات العيادة ومزامنتها على كل الأجهزة', 'Clinic settings saved & synced across devices');
+    notify('تم حفظ إعدادات العيادة والمساعد الذكي بنجاح!', 'Clinic & AI Receptionist settings saved!');
   };
 
   // =====================================================================
@@ -2107,6 +2954,23 @@ I would like to activate/renew my clinic subscription via SuperQi:
       })
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   }, [clinicFollowUps, followUpFilter, todayStr]);
+
+  // =====================================================================
+  // PUBLIC PATIENT AI RECEPTIONIST & BOOKING ROUTE (?clinic=<clinic_id>)
+  // =====================================================================
+  if (publicClinicIdParam) {
+    return <PublicClinicPatientPortal clinicIdParam={publicClinicIdParam} />;
+  }
+
+  if (previewPatientPortal && currentClinic) {
+    return (
+      <PublicClinicPatientPortal
+        clinicIdParam={currentClinic.id}
+        demoClinicFallback={currentClinic}
+        onExitPreview={() => setPreviewPatientPortal(false)}
+      />
+    );
+  }
 
   // =====================================================================
   // LOADING SCREEN WHILE CHECKING CLOUD SESSION
@@ -2462,6 +3326,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
     { id: 'patients', ar: 'المرضى والدفعات', en: 'Patients & IQD', icon: Users, badge: clinicPatients.length },
     { id: 'appointments', ar: 'المواعيد والتقويم', en: 'Appointments', icon: Calendar, badge: stats.todayApts.length },
     { id: 'followups', ar: 'متابعة المراجعين', en: 'Follow-Ups', icon: Bell, badge: stats.pendingFollowUps.length },
+    { id: 'ai_receptionist', ar: 'المساعد الذكي للمرضى', en: 'Patient AI Bot', icon: Bot },
     { id: 'billing', ar: 'الباقات والاشتراك', en: 'Subscription', icon: CreditCard },
     { id: 'settings', ar: 'إعدادات العيادة', en: 'Settings', icon: Settings },
     ...(isOwnerAdmin
@@ -3402,6 +4267,247 @@ I would like to activate/renew my clinic subscription via SuperQi:
               </div>
             </div>
           )}
+
+          {/* 4.5 PER-CLINIC AI RECEPTIONIST & WHATSAPP AUTO-GREETING SETUP */}
+          {activeTab === 'ai_receptionist' && (() => {
+            const originUrl =
+              typeof window !== 'undefined' ? window.location.origin : 'https://clinicflow-iraq.iraqclinic.workers.dev';
+            const clinicPublicLink = `${originUrl}/?clinic=${currentClinic.id}`;
+            const whatsappAutoGreetingAr = `مرحباً بكم في ${currentClinic.name} 🦷\nللإجابة الفورية على استفساراتكم ومعرفة الأسعار وأوقات الدوام أو حجز موعد أونلاين، تفضلوا بالضغط على رابط المساعد الذكي الخاص بعيادتنا:\n${clinicPublicLink}`;
+
+            return (
+              <div className="space-y-6 max-w-4xl">
+                {/* Hero Banner */}
+                <div className="bg-gradient-to-r from-[#0f2942] to-teal-800 text-white rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
+                  <div className="space-y-1.5">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-400/20 text-teal-200 text-xs font-bold">
+                      <Bot className="w-3.5 h-3.5" />
+                      {t('مرتبط برقم هاتف عيادتك حصراً', 'Connected Strictly to Your Clinic Phone')}
+                    </span>
+                    <h3 className="text-lg sm:text-xl font-bold">
+                      {t('المساعد الذكي للرد التلقائي على المرضى + الحجز الإلكتروني', 'Patient AI Receptionist & Online Booking Link')}
+                    </h3>
+                    <p className="text-xs text-teal-100 leading-relaxed">
+                      {t(
+                        `يرد تلقائياً على أسئلة مراجعي (${currentClinic.name}) حول الأسعار والدوام والعنوان، ويستقبل حجوزاتهم مباشرة في جدول مواعيدك، ويحولهم لواتساب عيادتك (${currentClinic.phone}) فقط.`,
+                        `Automatically answers (${currentClinic.name}) patients about prices, hours & location, books directly into your schedule, and links strictly to your clinic WhatsApp (${currentClinic.phone}).`
+                      )}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPatientPortal(true)}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#0f2942] font-extrabold text-xs shrink-0 shadow-sm"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>{t('معاينة وتجربة المساعد الآن', 'Test Live AI Page')}</span>
+                  </button>
+                </div>
+
+                {/* Step 1 & Step 2: Shareable Link + WhatsApp Business Auto-Greeting */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
+                    <h4 className="font-bold text-sm text-[#0f2942]">
+                      {t('1. الرابط الذكي الخاص بعيادتك (للواتساب وإنستغرام):', '1. Your Unique Clinic AI & Booking Link:')}
+                    </h4>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-teal-800 break-all" dir="ltr">
+                      {clinicPublicLink}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(clinicPublicLink);
+                          notify('تم نسخ رابط المساعد الذكي لعيادتك!', 'Clinic AI link copied!');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0f2942] text-white text-xs font-bold"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('نسخ رابط العيادة', 'Copy Clinic Link')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPatientPortal(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-50 text-teal-700 border border-teal-200 text-xs font-bold"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{t('تجربة كأنك مريض', 'Preview as Patient')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
+                    <h4 className="font-bold text-sm text-[#0f2942]">
+                      {t('2. ربطه بالرد التلقائي في واتساب هاتف العيادة:', '2. Connect to Your Clinic WhatsApp Auto-Reply:')}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      {t(
+                        'افتح تطبيق (WhatsApp Business) على هاتف العيادة -> أدوات الأعمال -> رسالة الترحيب (Greeting Message) -> الصق هذا النص الجاهز:',
+                        'Open WhatsApp Business on your clinic phone -> Business Tools -> Greeting Message -> paste this text:'
+                      )}
+                    </p>
+                    <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-[11px] text-slate-700 whitespace-pre-line">
+                      {whatsappAutoGreetingAr}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(whatsappAutoGreetingAr);
+                        notify('تم نسخ رسالة الترحيب التلقائية لواتساب العيادة!', 'WhatsApp auto-greeting copied!');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{t('نسخ رسالة الرد التلقائي لواتساب', 'Copy WhatsApp Greeting')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Step 3: Dentist Customizes Clinic Hours, Prices & Services for the AI */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+                  <div>
+                    <h4 className="font-bold text-base text-[#0f2942]">
+                      {t('3. درب المساعد الذكي على أسعار وخدمات وأوقات دوام عيادتك:', '3. Customize Your Clinic Hours, Services & Prices for the AI:')}
+                    </h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {t(
+                        'يقرأ المساعد الذكي هذه المعلومات للإجابة على أسئلة مرضاك بدقة (عدّل الأسعار وأوقات الدوام كما يناسب عيادتك ثم اضغط حفظ).',
+                        'Your clinic AI reads these exact lines to answer patient inquiries about fees and working hours.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('بداية الدوام (يفتح)', 'Opening Time')}
+                      </label>
+                      <input
+                        type="time"
+                        value={currentClinic.openTime || '09:00'}
+                        onChange={(e) =>
+                          setStore((prev) => ({
+                            ...prev,
+                            clinics: prev.clinics.map((c) =>
+                              c.id === currentClinic.id ? { ...c, openTime: e.target.value } : c
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('نهاية الدوام (يغلق)', 'Closing Time')}
+                      </label>
+                      <input
+                        type="time"
+                        value={currentClinic.closeTime || '20:00'}
+                        onChange={(e) =>
+                          setStore((prev) => ({
+                            ...prev,
+                            clinics: prev.clinics.map((c) =>
+                              c.id === currentClinic.id ? { ...c, closeTime: e.target.value } : c
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('رقم واتساب العيادة للمرضى', 'Clinic Patient WhatsApp')}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={currentClinic.phone}
+                        onChange={(e) =>
+                          setStore((prev) => ({
+                            ...prev,
+                            clinics: prev.clinics.map((c) =>
+                              c.id === currentClinic.id ? { ...c, phone: e.target.value } : c
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {t('قائمة خدمات وأسعار العيادة وملاحظات الدوام (يجيب بها المساعد تلقائياً):', 'Clinic Services, IQD Fees & Schedule Notes (Used by AI):')}
+                    </label>
+                    <textarea
+                      rows={8}
+                      value={currentClinic.aiServicesInfo || DEFAULT_AI_SERVICES_AR}
+                      onChange={(e) =>
+                        setStore((prev) => ({
+                          ...prev,
+                          clinics: prev.clinics.map((c) =>
+                            c.id === currentClinic.id ? { ...c, aiServicesInfo: e.target.value } : c
+                          ),
+                        }))
+                      }
+                      className="w-full p-3.5 rounded-xl border border-slate-300 text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {t('رسالة الترحيب الأولى في المساعد الذكي (اختياري):', 'Custom First AI Greeting Message (Optional):')}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={t(
+                        `مثال: أهلاً بك في ${currentClinic.name}! كيف يمكنني مساعدتك اليوم؟`,
+                        `e.g. Welcome to ${currentClinic.name}! How can I help you today?`
+                      )}
+                      value={currentClinic.aiWelcomeMsg || ''}
+                      onChange={(e) =>
+                        setStore((prev) => ({
+                          ...prev,
+                          clinics: prev.clinics.map((c) =>
+                            c.id === currentClinic.id ? { ...c, aiWelcomeMsg: e.target.value } : c
+                          ),
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveClinicSettings}
+                      disabled={savingBusy}
+                      className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-sm font-bold shadow-sm"
+                    >
+                      {savingBusy
+                        ? t('جاري حفظ معلومات المساعد...', 'Saving...')
+                        : t('حفظ وتحديث معلومات المساعد الذكي', 'Save & Update AI Receptionist')}
+                    </button>
+
+                    {isOwnerAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(PATIENT_AI_PORTAL_SQL);
+                          notify('تم نسخ كود SQL المساعد الذكي والحجز الإلكتروني', 'Copied AI Portal SQL script');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                      >
+                        <Database className="w-3.5 h-3.5 text-teal-600" />
+                        <span>{t('نسخ SQL المساعد الذكي (للمالك)', 'Copy AI Portal SQL')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 5. SUBSCRIPTION PLANS & SUPERQI CHECKOUT (IQD) */}
           {activeTab === 'billing' && (() => {
