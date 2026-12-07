@@ -150,24 +150,6 @@ const IRAQI_CITIES = [
 ];
 
 const PLANS = {
-  starter: {
-    id: 'starter',
-    nameAr: 'الباقة الأساسية (Starter)',
-    nameEn: 'Starter Plan',
-    priceIQD: 10000,
-    featuresAr: [
-      'طبيب واحد + موظف استقبال',
-      'ملفات مرضى وحجوزات غير محدودة',
-      'تذكيرات واتساب بنقرة واحدة',
-      'مزامنة سحابية عبر الهاتف والحاسوب',
-    ],
-    featuresEn: [
-      '1 Dentist + Receptionist access',
-      'Unlimited patients & appointments',
-      'One-click WhatsApp reminders',
-      'Live phone & PC cloud sync',
-    ],
-  },
   professional: {
     id: 'professional',
     nameAr: 'الباقة الاحترافية (Professional)',
@@ -175,15 +157,15 @@ const PLANS = {
     priceIQD: 15000,
     popular: true,
     featuresAr: [
-      'كل مميزات الباقة الأساسية',
-      'إدارة الدفعات والأقساط بالدينار العراقي',
-      'كشف حساب مالي عبر واتساب للمريض',
+      'ملفات مرضى وحجوزات غير محدودة + مزامنة فورية',
+      'إدارة الدفعات والأقساط بالدينار العراقي (IQD)',
+      'تذكيرات المواعيد وكشف الحساب عبر واتساب',
       'نظام متابعة المراجعات ما بعد العلاج',
     ],
     featuresEn: [
-      'Everything in Starter',
-      'Patient IQD payments & installments',
-      'WhatsApp patient balance statements',
+      'Unlimited patients & appointments + live cloud sync',
+      'Patient IQD payments & installments tracker',
+      'One-click WhatsApp reminders & balance statements',
       'Post-treatment follow-up tracker',
     ],
   },
@@ -193,16 +175,16 @@ const PLANS = {
     nameEn: 'Clinic Plus',
     priceIQD: 25000,
     featuresAr: [
+      'كل مميزات الباقة الاحترافية',
       'أطباء وأجهزة متعددة بتزامن فوري',
       'تقويم يومي وأسبوعي وشهري متقدم',
-      'قوالب رسائل مخصصة بالعربية والإنجليزية',
-      'دعم فني أولوية لعيادات العراق',
+      'قوالب رسائل مخصصة + دعم فني أولوية لعيادات العراق',
     ],
     featuresEn: [
+      'Everything in Professional Plan',
       'Multi-doctor & multi-device real-time sync',
       'Daily, weekly & monthly calendar views',
-      'Custom Arabic & English templates',
-      'Priority support for Iraqi clinics',
+      'Custom templates + priority support for Iraqi clinics',
     ],
   },
 };
@@ -449,7 +431,7 @@ function mapClinicFromDb(row) {
     closeTime: row.close_time || '20:00',
     templateAr: row.template_ar || DEFAULT_TEMPLATE_AR,
     templateEn: row.template_en || DEFAULT_TEMPLATE_EN,
-    plan: row.plan || 'professional',
+    plan: PLANS[row.plan] ? row.plan : 'professional',
     subscriptionStatus: row.subscription_status || 'trial',
     subscriptionStart: row.subscription_start || getTodayStr(),
     subscriptionEnd: row.subscription_end || addDaysStr(getTodayStr(), 14),
@@ -3491,7 +3473,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       </span>
                     </div>
                     <h3 className="text-lg font-bold text-[#0f2942] mt-2">
-                      {lang === 'ar' ? PLANS[currentClinic.plan]?.nameAr : PLANS[currentClinic.plan]?.nameEn}
+                      {lang === 'ar' ? (PLANS[currentClinic.plan] || PLANS.professional).nameAr : (PLANS[currentClinic.plan] || PLANS.professional).nameEn}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                       {t('صالح لغاية تاريخ:', 'Valid until:')} <span dir="ltr" className="font-semibold text-slate-700">{currentClinic.subscriptionEnd}</span>
@@ -3533,8 +3515,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   </div>
                 </div>
 
-                {/* 3 Plan Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {/* 2 Plan Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {Object.values(PLANS).map((plan) => {
                     const isSelected = selectedBillingPlan === plan.id;
                     const isCurrent = currentClinic.plan === plan.id;
@@ -3838,7 +3820,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                     const dLeft = diffDaysStr(todayStr, clinic.subscriptionEnd);
                     const isSusp = clinic.subscriptionStatus === 'suspended';
                     const isExp = !isSusp && (dLeft < 0 || clinic.subscriptionStatus === 'expired');
-                    const draftPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+                    const draftPlan = PLANS[adminPlanDrafts[clinic.id]] ? adminPlanDrafts[clinic.id] : (PLANS[clinic.plan] ? clinic.plan : 'professional');
                     const customDateVal =
                       adminCustomDates[clinic.id] !== undefined ? adminCustomDates[clinic.id] : clinic.subscriptionEnd;
                     const isBusy = adminBusyId === clinic.id;
