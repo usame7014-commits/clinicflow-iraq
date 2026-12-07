@@ -67,6 +67,67 @@ const supabase = IS_CLOUD_CONFIGURED
 
 const DEMO_STORAGE_KEY = 'clinicflow_iraq_demo_v2';
 
+// Platform Owner Super-Admin Email(s) & SuperQi Payment Details
+const OWNER_ADMIN_EMAILS = ['placeyorgan@gmail.com'];
+
+const SUPER_QI_PAYMENT = {
+  superQiPhone: '07730477014',
+  qiCardAccount: '1913436042',
+  whatsappDisplay: '07730477014',
+  whatsappIntl: '9647730477014',
+};
+
+const BILLING_CYCLES = [
+  { id: '1m', months: 1, days: 30, ar: 'شهر واحد (30 يوم)', en: '1 Month (30 Days)' },
+  { id: '3m', months: 3, days: 90, ar: '3 أشهر (90 يوم)', en: '3 Months (90 Days)' },
+  { id: '6m', months: 6, days: 180, ar: '6 أشهر (180 يوم)', en: '6 Months (180 Days)' },
+  { id: '12m', months: 12, days: 365, ar: 'سنة كاملة (365 يوم)', en: '1 Year (365 Days)' },
+];
+
+const OWNER_ADMIN_SQL_UPGRADE = `-- ClinicFlow Iraq — Owner Admin & Subscription Protection Upgrade
+drop policy if exists "Clinic isolation on clinics" on public.clinics;
+create policy "Clinic isolation on clinics" on public.clinics
+  for all
+  using (
+    owner_user_id = auth.uid()
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'placeyorgan@gmail.com'
+  )
+  with check (
+    owner_user_id = auth.uid()
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'placeyorgan@gmail.com'
+  );
+
+create or replace function public.protect_clinic_subscription_fields()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  jwt_email text := lower(coalesce(auth.jwt() ->> 'email', ''));
+  jwt_role text := coalesce(auth.role(), '');
+begin
+  if jwt_email = 'placeyorgan@gmail.com' or jwt_role in ('service_role', 'supabase_admin') or auth.uid() is null then
+    return new;
+  end if;
+  new.plan := old.plan;
+  new.subscription_status := old.subscription_status;
+  new.subscription_start := old.subscription_start;
+  new.subscription_end := old.subscription_end;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_clinic_subscription on public.clinics;
+create trigger trg_protect_clinic_subscription
+  before update on public.clinics
+  for each row execute procedure public.protect_clinic_subscription_fields();
+
+do $$
+begin
+  alter publication supabase_realtime add table public.clinics;
+exception when duplicate_object then null;
+end $$;`;
+
 const IRAQI_CITIES = [
   { value: 'Baghdad', ar: 'بغداد', en: 'Baghdad' },
   { value: 'Kirkuk', ar: 'كركوك', en: 'Kirkuk' },
@@ -266,8 +327,14 @@ alter table public.activities enable row level security;
 
 drop policy if exists "Clinic isolation on clinics" on public.clinics;
 create policy "Clinic isolation on clinics" on public.clinics
-  for all using (owner_user_id = auth.uid())
-  with check (owner_user_id = auth.uid());
+  for all using (
+    owner_user_id = auth.uid()
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'placeyorgan@gmail.com'
+  )
+  with check (
+    owner_user_id = auth.uid()
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'placeyorgan@gmail.com'
+  );
 
 drop policy if exists "Clinic isolation on patients" on public.patients;
 create policy "Clinic isolation on patients" on public.patients
@@ -328,6 +395,14 @@ function addDaysStr(dateStr, days) {
   return dt.toISOString().slice(0, 10);
 }
 
+function diffDaysStr(fromDateStr, toDateStr) {
+  const [fy, fm, fd] = (fromDateStr || getTodayStr()).split('-').map(Number);
+  const [ty, tm, td] = (toDateStr || getTodayStr()).split('-').map(Number);
+  const fromMs = Date.UTC(fy || 2026, (fm || 1) - 1, fd || 1);
+  const toMs = Date.UTC(ty || 2026, (tm || 1) - 1, td || 1);
+  return Math.round((toMs - fromMs) / 86400000);
+}
+
 function formatIQD(amount, lang = 'ar') {
   const num = Math.round(Number(amount) || 0);
   const formatted = num.toLocaleString('en-US');
@@ -378,6 +453,7 @@ function mapClinicFromDb(row) {
     subscriptionStatus: row.subscription_status || 'trial',
     subscriptionStart: row.subscription_start || getTodayStr(),
     subscriptionEnd: row.subscription_end || addDaysStr(getTodayStr(), 14),
+    createdAt: row.created_at || '',
   };
 }
 
@@ -634,6 +710,17 @@ export default function ClinicFlowIraq() {
   const [calendarDate, setCalendarDate] = useState(getTodayStr());
   const [followUpFilter, setFollowUpFilter] = useState('all');
 
+  // SuperQi Billing & Owner Super-Admin States
+  const [selectedBillingPlan, setSelectedBillingPlan] = useState('professional');
+  const [selectedBillingCycle, setSelectedBillingCycle] = useState('1m');
+  const [adminClinics, setAdminClinics] = useState([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminSearch, setAdminSearch] = useState('');
+  const [adminStatusFilter, setAdminStatusFilter] = useState('all');
+  const [adminCustomDates, setAdminCustomDates] = useState({});
+  const [adminPlanDrafts, setAdminPlanDrafts] = useState({});
+  const [adminBusyId, setAdminBusyId] = useState(null);
+
   const pendingRegMetaRef = useRef(null);
   const activeClinicIdRef = useRef(null);
 
@@ -849,7 +936,225 @@ export default function ClinicFlowIraq() {
     if (currentClinic?.language) {
       setLang(currentClinic.language);
     }
+    if (currentClinic?.plan && PLANS[currentClinic.plan]) {
+      setSelectedBillingPlan(currentClinic.plan);
+    }
   }, [currentClinic?.id]);
+
+  const isOwnerAdmin = useMemo(() => {
+    if (isDemoMode) return false;
+    const uEmail = String(authUser?.email || '').trim().toLowerCase();
+    const cEmail = String(currentClinic?.email || '').trim().toLowerCase();
+    return OWNER_ADMIN_EMAILS.includes(uEmail) || OWNER_ADMIN_EMAILS.includes(cEmail);
+  }, [isDemoMode, authUser?.email, currentClinic?.email]);
+
+  const subscriptionMeta = useMemo(() => {
+    if (!currentClinic) {
+      return { daysLeft: 14, isExpired: false, isExpiringSoon: false, statusCode: 'trial' };
+    }
+    const daysLeft = diffDaysStr(todayStr, currentClinic.subscriptionEnd);
+    const rawStatus = currentClinic.subscriptionStatus || 'trial';
+    const expiredByDate = daysLeft < 0;
+    const isSuspended = rawStatus === 'suspended';
+    const isExpired = !isOwnerAdmin && !isDemoMode && (isSuspended || rawStatus === 'expired' || expiredByDate);
+    const isExpiringSoon = !isExpired && !isOwnerAdmin && daysLeft >= 0 && daysLeft <= 5;
+    let statusCode = rawStatus;
+    if (isSuspended) statusCode = 'suspended';
+    else if (expiredByDate || rawStatus === 'expired') statusCode = 'expired';
+    return { daysLeft, isExpired, isExpiringSoon, statusCode };
+  }, [currentClinic, todayStr, isOwnerAdmin, isDemoMode]);
+
+  useEffect(() => {
+    if (subscriptionMeta.isExpired && activeTab !== 'billing') {
+      setActiveTab('billing');
+    }
+  }, [subscriptionMeta.isExpired, activeTab]);
+
+  const loadOwnerClinics = useCallback(async () => {
+    if (!supabase || !isOwnerAdmin) return;
+    setAdminLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('clinics')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        setAdminClinics(data.map(mapClinicFromDb));
+      }
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [isOwnerAdmin]);
+
+  useEffect(() => {
+    if (isOwnerAdmin) {
+      loadOwnerClinics();
+    }
+  }, [isOwnerAdmin, activeTab, loadOwnerClinics]);
+
+  const handleOwnerExtendClinic = async (clinic, daysToAdd) => {
+    if (!supabase || !isOwnerAdmin) return;
+    const chosenPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+    const baseDate = clinic.subscriptionEnd >= todayStr ? clinic.subscriptionEnd : todayStr;
+    const nextEnd = addDaysStr(baseDate, daysToAdd);
+
+    setAdminBusyId(clinic.id);
+    try {
+      const { data: row, error } = await supabase
+        .from('clinics')
+        .update({
+          plan: chosenPlan,
+          subscription_status: 'active',
+          subscription_end: nextEnd,
+        })
+        .eq('id', clinic.id)
+        .select('*')
+        .single();
+
+      if (error) {
+        notify(
+          `تعذر التحديث: تأكد من تشغيل كود SQL الخاص بالمالك (${error.message})`,
+          `Update blocked: Run Owner Admin SQL in Supabase first (${error.message})`,
+          'error'
+        );
+        return;
+      }
+
+      const mapped = mapClinicFromDb(row);
+      setAdminClinics((prev) => prev.map((c) => (c.id === mapped.id ? mapped : c)));
+      setStore((prev) => ({
+        ...prev,
+        clinics: prev.clinics.map((c) => (c.id === mapped.id ? mapped : c)),
+      }));
+      notify(
+        `تم تفعيل وتمديد اشتراك (${mapped.name}) لغاية ${mapped.subscriptionEnd}`,
+        `Extended (${mapped.name}) until ${mapped.subscriptionEnd}`
+      );
+    } finally {
+      setAdminBusyId(null);
+    }
+  };
+
+  const handleOwnerSetCustomDate = async (clinic) => {
+    if (!supabase || !isOwnerAdmin) return;
+    const targetDate = adminCustomDates[clinic.id] || clinic.subscriptionEnd;
+    const chosenPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+    if (!targetDate) return;
+    const nextStatus = targetDate < todayStr ? 'expired' : 'active';
+
+    setAdminBusyId(clinic.id);
+    try {
+      const { data: row, error } = await supabase
+        .from('clinics')
+        .update({
+          plan: chosenPlan,
+          subscription_status: nextStatus,
+          subscription_end: targetDate,
+        })
+        .eq('id', clinic.id)
+        .select('*')
+        .single();
+
+      if (error) {
+        notify(`خطأ: ${error.message}`, `Error: ${error.message}`, 'error');
+        return;
+      }
+      const mapped = mapClinicFromDb(row);
+      setAdminClinics((prev) => prev.map((c) => (c.id === mapped.id ? mapped : c)));
+      setStore((prev) => ({
+        ...prev,
+        clinics: prev.clinics.map((c) => (c.id === mapped.id ? mapped : c)),
+      }));
+      notify(
+        `تم تحديث صلاحية (${mapped.name}) إلى ${mapped.subscriptionEnd}`,
+        `Updated (${mapped.name}) expiry to ${mapped.subscriptionEnd}`
+      );
+    } finally {
+      setAdminBusyId(null);
+    }
+  };
+
+  const handleOwnerToggleSuspend = async (clinic) => {
+    if (!supabase || !isOwnerAdmin) return;
+    const nextStatus = clinic.subscriptionStatus === 'suspended' ? 'active' : 'suspended';
+    setAdminBusyId(clinic.id);
+    try {
+      const { data: row, error } = await supabase
+        .from('clinics')
+        .update({ subscription_status: nextStatus })
+        .eq('id', clinic.id)
+        .select('*')
+        .single();
+
+      if (error) {
+        notify(`خطأ: ${error.message}`, `Error: ${error.message}`, 'error');
+        return;
+      }
+      const mapped = mapClinicFromDb(row);
+      setAdminClinics((prev) => prev.map((c) => (c.id === mapped.id ? mapped : c)));
+      setStore((prev) => ({
+        ...prev,
+        clinics: prev.clinics.map((c) => (c.id === mapped.id ? mapped : c)),
+      }));
+      notify(
+        nextStatus === 'suspended' ? `تم إيقاف حساب (${mapped.name})` : `تم إعادة تفعيل (${mapped.name})`,
+        nextStatus === 'suspended' ? `Suspended (${mapped.name})` : `Reactivated (${mapped.name})`
+      );
+    } finally {
+      setAdminBusyId(null);
+    }
+  };
+
+  const sendSuperQiRenewalWhatsApp = (planId = selectedBillingPlan, cycleId = selectedBillingCycle) => {
+    if (!currentClinic) return;
+    const planObj = PLANS[planId] || PLANS.professional;
+    const cycleObj = BILLING_CYCLES.find((c) => c.id === cycleId) || BILLING_CYCLES[0];
+    const totalIQD = planObj.priceIQD * cycleObj.months;
+
+    const msg =
+      lang === 'ar'
+        ? `مرحباً إدارة ClinicFlow Iraq،
+أرغب بتفعيل / تجديد اشتراك العيادة عبر سوبر كي (SuperQi):
+• اسم العيادة: ${currentClinic.name}
+• الطبيب: ${currentClinic.ownerName}
+• البريد المسجل: ${currentClinic.email}
+• الباقة المطلوبة: ${planObj.nameAr}
+• المدة: ${cycleObj.ar}
+• المبلغ المحول: ${formatIQD(totalIQD, 'ar')}
+• تم التحويل إلى حساب سوبر كي (${SUPER_QI_PAYMENT.qiCardAccount} / ${SUPER_QI_PAYMENT.superQiPhone}) — مرفق صورة إيصال التحويل.`
+        : `Hello ClinicFlow Iraq Support,
+I would like to activate/renew my clinic subscription via SuperQi:
+• Clinic: ${currentClinic.name}
+• Doctor: ${currentClinic.ownerName}
+• Account Email: ${currentClinic.email}
+• Plan: ${planObj.nameEn}
+• Duration: ${cycleObj.en}
+• Total Amount: ${formatIQD(totalIQD, 'en')}
+• Transferred to SuperQi (${SUPER_QI_PAYMENT.qiCardAccount} / ${SUPER_QI_PAYMENT.superQiPhone}) — receipt screenshot attached.`;
+
+    window.open(
+      `https://wa.me/${SUPER_QI_PAYMENT.whatsappIntl}?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
+  const sendOwnerConfirmationToDoctor = (clinic) => {
+    const cleanPhone = formatIraqiWhatsAppPhone(clinic.phone);
+    if (!cleanPhone) {
+      notify('رقم هاتف العيادة غير صالح لواتساب', 'Invalid clinic WhatsApp number', 'error');
+      return;
+    }
+    const planObj = PLANS[clinic.plan] || PLANS.professional;
+    const msg = `مرحباً ${clinic.ownerName}،
+تم استلام دفعة سوبر كي وتفعيل اشتراك (${clinic.name}) على منصة ClinicFlow Iraq بنجاح!
+• الباقة: ${planObj.nameAr}
+• الحالة: اشتراك فعال
+• صالح لغاية: ${clinic.subscriptionEnd}
+
+شكراً لثقتكم، ونتمنى لكم دوام التوفيق والنجاح.`;
+    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+  };
 
   // Derived per-clinic data
   const clinicPatients = useMemo(
@@ -1133,6 +1438,11 @@ export default function ClinicFlowIraq() {
   // PATIENT CRUD + IQD PAYMENTS (CLOUD SYNCED)
   // =====================================================================
   const openAddPatient = () => {
+    if (subscriptionMeta.isExpired) {
+      setActiveTab('billing');
+      notify('انتهى الاشتراك الحالي — يرجى التجديد عبر سوبر كي للمتابعة', 'Subscription expired — please renew via SuperQi', 'error');
+      return;
+    }
     setPatientModal({
       mode: 'add',
       data: {
@@ -1337,6 +1647,11 @@ export default function ClinicFlowIraq() {
   // APPOINTMENTS CRUD + CONFLICT DETECTION (CLOUD SYNCED)
   // =====================================================================
   const openBookAppointment = (prefill = {}) => {
+    if (subscriptionMeta.isExpired) {
+      setActiveTab('billing');
+      notify('انتهى الاشتراك الحالي — يرجى التجديد عبر سوبر كي للمتابعة', 'Subscription expired — please renew via SuperQi', 'error');
+      return;
+    }
     setQuickNewPatient(clinicPatients.length === 0);
     setQuickPatientData({ fullName: '', phone: '', totalAmount: '', paidAmount: '' });
     setAppointmentModal({
@@ -2181,8 +2496,34 @@ export default function ClinicFlowIraq() {
     { id: 'followups', ar: 'متابعة المراجعين', en: 'Follow-Ups', icon: Bell, badge: stats.pendingFollowUps.length },
     { id: 'billing', ar: 'الباقات والاشتراك', en: 'Subscription', icon: CreditCard },
     { id: 'settings', ar: 'إعدادات العيادة', en: 'Settings', icon: Settings },
-    { id: 'admin', ar: 'السحابة & SQL', en: 'Cloud & SQL', icon: Shield },
+    ...(isOwnerAdmin
+      ? [
+          {
+            id: 'owner_admin',
+            ar: 'إدارة العيادات (المالك)',
+            en: 'Clinics Admin (Owner)',
+            icon: Sparkles,
+            badge: adminClinics.length,
+          },
+        ]
+      : []),
+    ...(isOwnerAdmin || isDemoMode || dbSchemaMissing
+      ? [{ id: 'admin', ar: 'السحابة & SQL', en: 'Cloud & SQL', icon: Shield }]
+      : []),
   ];
+
+  const handleSelectNavTab = (tabId) => {
+    if (subscriptionMeta.isExpired && tabId !== 'billing') {
+      setActiveTab('billing');
+      notify(
+        'انتهت صلاحية الاشتراك — بياناتك محفوظة بأمان، يرجى التجديد عبر سوبر كي لفتح النظام',
+        'Subscription expired — your data is safe, please renew via SuperQi to unlock',
+        'error'
+      );
+      return;
+    }
+    setActiveTab(tabId);
+  };
 
   const selectedPatient = selectedPatientId ? patientMap[selectedPatientId] : null;
 
@@ -2218,7 +2559,7 @@ export default function ClinicFlowIraq() {
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleSelectNavTab(item.id)}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
                   active ? 'bg-teal-500 text-white shadow-sm' : 'text-slate-200 hover:bg-white/10'
                 }`}
@@ -2360,6 +2701,29 @@ export default function ClinicFlowIraq() {
           </div>
         )}
 
+        {/* Expiring Soon Reminder Banner (<= 5 days left) */}
+        {subscriptionMeta.isExpiringSoon && activeTab !== 'billing' && (
+          <div className="mx-4 sm:mx-6 mt-4 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {subscriptionMeta.daysLeft === 0
+                  ? t('ينتهي اشتراك عيادتك اليوم — جدد الآن عبر سوبر كي لضمان استمرار العمل بدون توقف.', 'Your clinic subscription expires today — renew now via SuperQi.')
+                  : t(
+                      `متبقي ${subscriptionMeta.daysLeft} أيام على انتهاء اشتراك العيادة (${currentClinic.subscriptionEnd}).`,
+                      `${subscriptionMeta.daysLeft} days remaining on your clinic subscription (${currentClinic.subscriptionEnd}).`
+                    )}
+              </span>
+            </div>
+            <button
+              onClick={() => setActiveTab('billing')}
+              className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shrink-0"
+            >
+              {t('تجديد عبر سوبر كي', 'Renew via SuperQi')}
+            </button>
+          </div>
+        )}
+
         {/* Mobile Drawer */}
         {mobileNavOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
@@ -2378,7 +2742,7 @@ export default function ClinicFlowIraq() {
                     <button
                       key={item.id}
                       onClick={() => {
-                        setActiveTab(item.id);
+                        handleSelectNavTab(item.id);
                         setMobileNavOpen(false);
                       }}
                       className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-medium ${
@@ -3071,75 +3435,557 @@ export default function ClinicFlowIraq() {
             </div>
           )}
 
-          {/* 5. SUBSCRIPTION PLANS (IQD) */}
-          {activeTab === 'billing' && (
-            <div className="space-y-6">
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-teal-50 text-teal-700">
-                    {currentClinic.subscriptionStatus === 'active'
-                      ? t('اشتراك فعال', 'Active Subscription')
-                      : t('فترة تجريبية مجانية', '14-Day Free Trial')}
-                  </span>
-                  <h3 className="text-lg font-bold text-[#0f2942] mt-2">
-                    {lang === 'ar' ? PLANS[currentClinic.plan]?.nameAr : PLANS[currentClinic.plan]?.nameEn}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {t('تاريخ انتهاء الصلاحية:', 'Valid until:')} {currentClinic.subscriptionEnd}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-2xl font-bold text-[#0f2942]">
-                    {formatIQD(PLANS[currentClinic.plan]?.priceIQD || 15000, lang)}
-                    <span className="text-xs font-normal text-slate-500"> / {t('شهرياً', 'month')}</span>
-                  </p>
-                </div>
-              </div>
+          {/* 5. SUBSCRIPTION PLANS & SUPERQI CHECKOUT (IQD) */}
+          {activeTab === 'billing' && (() => {
+            const activeCycle = BILLING_CYCLES.find((c) => c.id === selectedBillingCycle) || BILLING_CYCLES[0];
+            const chosenPlanObj = PLANS[selectedBillingPlan] || PLANS.professional;
+            const totalDueIQD = chosenPlanObj.priceIQD * activeCycle.months;
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {Object.values(PLANS).map((plan) => {
-                  const isCurrent = currentClinic.plan === plan.id;
-                  return (
-                    <div
-                      key={plan.id}
-                      className={`bg-white rounded-2xl border p-6 flex flex-col justify-between ${
-                        plan.popular ? 'border-teal-500 ring-1 ring-teal-500 shadow-md' : 'border-slate-200 shadow-sm'
-                      }`}
-                    >
-                      <div>
-                        <h4 className="font-bold text-base text-[#0f2942]">
-                          {lang === 'ar' ? plan.nameAr : plan.nameEn}
-                        </h4>
-                        <p className="text-2xl font-bold text-teal-700 mt-2">
-                          {formatIQD(plan.priceIQD, lang)}
-                          <span className="text-xs font-normal text-slate-500"> / {t('شهرياً', 'mo')}</span>
-                        </p>
-                        <ul className="mt-4 space-y-2 text-xs text-slate-600">
-                          {(lang === 'ar' ? plan.featuresAr : plan.featuresEn).map((feat, i) => (
-                            <li key={i} className="flex items-center gap-2">
-                              <Check className="w-4 h-4 text-teal-600 shrink-0" />
-                              <span>{feat}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                      <div className="mt-6">
-                        {isCurrent ? (
-                          <div className="w-full py-2.5 rounded-xl bg-teal-50 text-teal-700 text-center text-xs font-bold">
-                            {t('الباقة الحالية لعيادتك', 'Your Current Plan')}
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-slate-500 text-center bg-slate-50 p-2.5 rounded-xl">
-                            {t('متاح التفعيل عبر زين كاش أو كي كارد', 'Activation ready via ZainCash / Qi Card')}
-                          </p>
-                        )}
-                      </div>
+            return (
+              <div className="space-y-6">
+                {/* Expired Lock Notice */}
+                {subscriptionMeta.isExpired && (
+                  <div className="p-5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900 space-y-2 shadow-sm">
+                    <div className="flex items-center gap-2 font-bold text-base">
+                      <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+                      <span>
+                        {subscriptionMeta.statusCode === 'suspended'
+                          ? t('تم إيقاف اشتراك العيادة مؤقتاً', 'Clinic Subscription Paused')
+                          : t('انتهت فترة الاشتراك الحالي للعيادة', 'Your Clinic Subscription Has Expired')}
+                      </span>
                     </div>
-                  );
-                })}
+                    <p className="text-xs leading-relaxed text-rose-800">
+                      {t(
+                        'اطمئن: جميع ملفات المرضى والمواعيد والحسابات المالية الخاصة بعيادتك محفوظة بأمان تام 100% في السحابة. يرجى تحويل مبلغ الباقة عبر سوبر كي (SuperQi) وإرسال الإيصال عبر واتساب ليتم تفعيل وتمديد اشتراكك فوراً.',
+                        'Rest assured: 100% of your patients, appointments, and financial records are safely preserved in the cloud. Transfer your chosen plan fee via SuperQi and send the receipt on WhatsApp for instant reactivation.'
+                      )}
+                    </p>
+                  </div>
+                )}
+
+                {/* Current Clinic Subscription Summary */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`text-xs font-bold uppercase px-3 py-1 rounded-full ${
+                          subscriptionMeta.statusCode === 'active'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : subscriptionMeta.statusCode === 'trial'
+                            ? 'bg-teal-50 text-teal-700 border border-teal-200'
+                            : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}
+                      >
+                        {subscriptionMeta.statusCode === 'active'
+                          ? t('اشتراك مدفوع فعال', 'Active Paid Subscription')
+                          : subscriptionMeta.statusCode === 'trial'
+                          ? t('فترة تجريبية مجانية (14 يوم)', '14-Day Free Trial')
+                          : subscriptionMeta.statusCode === 'suspended'
+                          ? t('متوقف مؤقتاً', 'Suspended')
+                          : t('منتهي الصلاحية', 'Expired')}
+                      </span>
+                      <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                        {subscriptionMeta.daysLeft >= 0
+                          ? t(`متبقي ${subscriptionMeta.daysLeft} يوم`, `${subscriptionMeta.daysLeft} days left`)
+                          : t(`منتهي منذ ${Math.abs(subscriptionMeta.daysLeft)} يوم`, `Expired ${Math.abs(subscriptionMeta.daysLeft)}d ago`)}
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-bold text-[#0f2942] mt-2">
+                      {lang === 'ar' ? PLANS[currentClinic.plan]?.nameAr : PLANS[currentClinic.plan]?.nameEn}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {t('صالح لغاية تاريخ:', 'Valid until:')} <span dir="ltr" className="font-semibold text-slate-700">{currentClinic.subscriptionEnd}</span>
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-2xl font-bold text-[#0f2942]">
+                      {formatIQD(PLANS[currentClinic.plan]?.priceIQD || 15000, lang)}
+                      <span className="text-xs font-normal text-slate-500"> / {t('شهرياً', 'month')}</span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Duration / Cycle Selector */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-[#0f2942]">
+                      {t('1. اختر مدة الاشتراك أو التجديد:', '1. Choose Renewal Duration:')}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {t('يمكنك التجديد شهرياً أو لعدة أشهر مقدماً عبر سوبر كي', 'Renew monthly or for multiple months via SuperQi')}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl">
+                    {BILLING_CYCLES.map((cyc) => (
+                      <button
+                        key={cyc.id}
+                        type="button"
+                        onClick={() => setSelectedBillingCycle(cyc.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                          selectedBillingCycle === cyc.id
+                            ? 'bg-[#0f2942] text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-white/60'
+                        }`}
+                      >
+                        {lang === 'ar' ? cyc.ar : cyc.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3 Plan Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {Object.values(PLANS).map((plan) => {
+                    const isSelected = selectedBillingPlan === plan.id;
+                    const isCurrent = currentClinic.plan === plan.id;
+                    const cycleTotal = plan.priceIQD * activeCycle.months;
+                    return (
+                      <div
+                        key={plan.id}
+                        onClick={() => setSelectedBillingPlan(plan.id)}
+                        className={`bg-white rounded-2xl border p-6 flex flex-col justify-between cursor-pointer transition ${
+                          isSelected
+                            ? 'border-teal-600 ring-2 ring-teal-500 shadow-md'
+                            : 'border-slate-200 shadow-sm hover:border-teal-300'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="font-bold text-base text-[#0f2942]">
+                              {lang === 'ar' ? plan.nameAr : plan.nameEn}
+                            </h4>
+                            {isCurrent && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700">
+                                {t('باقتك', 'Current')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-2xl font-bold text-teal-700 mt-2">
+                            {formatIQD(cycleTotal, lang)}
+                            <span className="text-xs font-normal text-slate-500">
+                              {' '}
+                              / {lang === 'ar' ? activeCycle.ar : activeCycle.en}
+                            </span>
+                          </p>
+                          {activeCycle.months > 1 && (
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              ({formatIQD(plan.priceIQD, lang)} / {t('شهرياً', 'month')})
+                            </p>
+                          )}
+                          <ul className="mt-4 space-y-2 text-xs text-slate-600">
+                            {(lang === 'ar' ? plan.featuresAr : plan.featuresEn).map((feat, i) => (
+                              <li key={i} className="flex items-center gap-2">
+                                <Check className="w-4 h-4 text-teal-600 shrink-0" />
+                                <span>{feat}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="mt-6 space-y-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedBillingPlan(plan.id);
+                              sendSuperQiRenewalWhatsApp(plan.id, activeCycle.id);
+                            }}
+                            className={`w-full py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                              isSelected
+                                ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm'
+                                : 'bg-slate-100 hover:bg-slate-200 text-[#0f2942]'
+                            }`}
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span>{t('تجديد هذه الباقة عبر سوبر كي', 'Renew Plan via SuperQi')}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* SuperQi Payment & Instant WhatsApp Activation Box */}
+                <div className="bg-gradient-to-br from-[#0f2942] to-[#163a5c] text-white rounded-3xl p-6 sm:p-7 shadow-lg space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-xs font-bold mb-2">
+                        <Wallet className="w-3.5 h-3.5" />
+                        {t('الدفع المباشر عبر تطبيق سوبر كي • SuperQi / Qi Card', 'Direct Payment via SuperQi / Qi Card')}
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-bold">
+                        {t('2. حوّل مبلغ الاشتراك وأرسل الإيصال للتفعيل الفوري', '2. Transfer via SuperQi & Send Receipt for Instant Activation')}
+                      </h3>
+                    </div>
+                    <div className="bg-white/10 rounded-2xl px-4 py-3 text-right shrink-0">
+                      <span className="text-[11px] text-teal-200 block">
+                        {t('المبلغ المطلوب تحويله:', 'Amount to Transfer:')}
+                      </span>
+                      <span className="text-xl font-extrabold text-amber-300">
+                        {formatIQD(totalDueIQD, lang)}
+                      </span>
+                      <span className="text-[11px] text-slate-300 block">
+                        {lang === 'ar' ? `${chosenPlanObj.nameAr} • ${activeCycle.ar}` : `${chosenPlanObj.nameEn} • ${activeCycle.en}`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* SuperQi Account Number */}
+                    <div className="bg-white/10 border border-white/15 rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="text-xs text-teal-200 block">
+                          {t('رقم حساب كي كارد / سوبر كي (Qi Card Account):', 'SuperQi / Qi Card Account Number:')}
+                        </span>
+                        <span className="text-lg sm:text-xl font-mono font-bold tracking-wider mt-1 block" dir="ltr">
+                          {SUPER_QI_PAYMENT.qiCardAccount}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(SUPER_QI_PAYMENT.qiCardAccount);
+                          notify('تم نسخ رقم حساب كي كارد (1913436042)', 'Qi Card number copied (1913436042)');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#0f2942] hover:bg-teal-50 text-xs font-bold shrink-0"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('نسخ الحساب', 'Copy')}</span>
+                      </button>
+                    </div>
+
+                    {/* SuperQi Phone Number */}
+                    <div className="bg-white/10 border border-white/15 rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="text-xs text-teal-200 block">
+                          {t('أو التحويل لرقم هاتف سوبر كي / واتساب:', 'Or Transfer to SuperQi Phone / WhatsApp:')}
+                        </span>
+                        <span className="text-lg sm:text-xl font-mono font-bold tracking-wider mt-1 block" dir="ltr">
+                          {SUPER_QI_PAYMENT.superQiPhone}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(SUPER_QI_PAYMENT.superQiPhone);
+                          notify('تم نسخ رقم الهاتف (07730477014)', 'Phone number copied (07730477014)');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#0f2942] hover:bg-teal-50 text-xs font-bold shrink-0"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('نسخ الرقم', 'Copy')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 pt-2">
+                    <p className="text-xs text-slate-200 leading-relaxed">
+                      {t(
+                        'بعد إتمام التحويل في تطبيق SuperQi، التقط صورة للشاشة (Screenshot) واضغط الزر لإرسالها عبر واتساب مع بريد عيادتك ليتم التمديد خلال دقائق.',
+                        'After transferring in the SuperQi app, take a screenshot and tap the button to send it via WhatsApp with your clinic email for rapid activation.'
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => sendSuperQiRenewalWhatsApp(selectedBillingPlan, selectedBillingCycle)}
+                      className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md transition shrink-0"
+                    >
+                      <MessageCircle className="w-5 h-5" />
+                      <span>{t('إرسال إيصال سوبر كي عبر واتساب للتفعيل', 'Send SuperQi Receipt via WhatsApp')}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
+
+          {/* OWNER SUPER-ADMIN PANEL (ONLY VISIBLE TO placeyorgan@gmail.com) */}
+          {activeTab === 'owner_admin' && isOwnerAdmin && (() => {
+            const q = normalizeDigits(adminSearch).trim().toLowerCase();
+            const filteredAdminClinics = adminClinics.filter((c) => {
+              const dLeft = diffDaysStr(todayStr, c.subscriptionEnd);
+              const effectiveStatus =
+                c.subscriptionStatus === 'suspended'
+                  ? 'suspended'
+                  : dLeft < 0 || c.subscriptionStatus === 'expired'
+                  ? 'expired'
+                  : c.subscriptionStatus;
+
+              if (adminStatusFilter === 'active' && effectiveStatus !== 'active') return false;
+              if (adminStatusFilter === 'trial' && effectiveStatus !== 'trial') return false;
+              if (adminStatusFilter === 'expired' && effectiveStatus !== 'expired' && effectiveStatus !== 'suspended') {
+                return false;
+              }
+              if (!q) return true;
+              return (
+                (c.name || '').toLowerCase().includes(q) ||
+                (c.ownerName || '').toLowerCase().includes(q) ||
+                (c.email || '').toLowerCase().includes(q) ||
+                normalizeDigits(c.phone || '').includes(q)
+              );
+            });
+
+            const activePaidClinics = adminClinics.filter(
+              (c) => c.subscriptionStatus === 'active' && diffDaysStr(todayStr, c.subscriptionEnd) >= 0
+            );
+            const trialClinicsCount = adminClinics.filter(
+              (c) => c.subscriptionStatus === 'trial' && diffDaysStr(todayStr, c.subscriptionEnd) >= 0
+            ).length;
+            const monthlyRecurringIQD = activePaidClinics.reduce(
+              (sum, c) => sum + (PLANS[c.plan]?.priceIQD || 15000),
+              0
+            );
+
+            return (
+              <div className="space-y-6">
+                {/* Top Owner Banner */}
+                <div className="bg-gradient-to-r from-[#0f2942] to-teal-800 text-white rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300">
+                      {t('لوحة تحكم المالك • Super-Admin', 'Platform Owner • Super-Admin')}
+                    </span>
+                    <h3 className="text-lg font-bold mt-1.5">
+                      {t('إدارة اشتراكات العيادات وتفعيلات سوبر كي', 'Clinics Subscription & SuperQi Activation Manager')}
+                    </h3>
+                    <p className="text-xs text-teal-100 mt-0.5">
+                      {t(
+                        'مدد اشتراك أي عيادة بضغطة زر واحدة (+شهر / +3 أشهر / +سنة) بعد استلام إشعار سوبر كي على واتساب.',
+                        'Extend any clinic in 1 tap (+1M / +3M / +1Y) right after receiving their SuperQi receipt on WhatsApp.'
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(OWNER_ADMIN_SQL_UPGRADE);
+                        notify('تم نسخ كود صلاحيات المالك (SQL)', 'Copied Owner Admin SQL script');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{t('نسخ SQL المالك', 'Copy Admin SQL')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={loadOwnerClinics}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#0f2942] text-xs font-bold"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${adminLoading ? 'animate-spin' : ''}`} />
+                      <span>{t('تحديث القائمة', 'Refresh')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Owner Revenue & Clinic KPIs */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs text-slate-500">{t('إجمالي العيادات المسجلة', 'Total Registered Clinics')}</span>
+                    <p className="text-2xl font-bold text-[#0f2942] mt-1">{adminClinics.length}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs text-slate-500">{t('اشتراكات مدفوعة فعالة', 'Active Paid Clinics')}</span>
+                    <p className="text-2xl font-bold text-emerald-700 mt-1">{activePaidClinics.length}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs text-slate-500">{t('عيادات بالفترة التجريبية', 'Active Free Trials')}</span>
+                    <p className="text-2xl font-bold text-teal-700 mt-1">{trialClinicsCount}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs text-slate-500">{t('الدخل الشهري الفعال', 'Monthly Active Revenue')}</span>
+                    <p className="text-lg sm:text-xl font-bold text-amber-700 mt-1">
+                      {formatIQD(monthlyRecurringIQD, lang)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Search & Filter Bar */}
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3.5" />
+                    <input
+                      type="text"
+                      placeholder={t('ابحث باسم العيادة، الطبيب، الإيميل، أو الهاتف...', 'Search clinic, doctor, email, or phone...')}
+                      value={adminSearch}
+                      onChange={(e) => setAdminSearch(e.target.value)}
+                      className="w-full pr-10 pl-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'all', ar: 'الكل', en: 'All' },
+                      { id: 'active', ar: 'مدفوع فعال', en: 'Active Paid' },
+                      { id: 'trial', ar: 'تجريبي', en: 'Trial' },
+                      { id: 'expired', ar: 'منتهي / متوقف', en: 'Expired / Paused' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setAdminStatusFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                          adminStatusFilter === f.id ? 'bg-[#0f2942] text-white' : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {lang === 'ar' ? f.ar : f.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Clinics List */}
+                <div className="space-y-3">
+                  {filteredAdminClinics.map((clinic) => {
+                    const dLeft = diffDaysStr(todayStr, clinic.subscriptionEnd);
+                    const isSusp = clinic.subscriptionStatus === 'suspended';
+                    const isExp = !isSusp && (dLeft < 0 || clinic.subscriptionStatus === 'expired');
+                    const draftPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+                    const customDateVal =
+                      adminCustomDates[clinic.id] !== undefined ? adminCustomDates[clinic.id] : clinic.subscriptionEnd;
+                    const isBusy = adminBusyId === clinic.id;
+
+                    return (
+                      <div
+                        key={clinic.id}
+                        className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4 hover:border-teal-300 transition"
+                      >
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="font-bold text-base text-[#0f2942]">{clinic.name}</h4>
+                              <span
+                                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                                  isSusp
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : isExp
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : clinic.subscriptionStatus === 'active'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-sky-50 text-sky-700 border-sky-200'
+                                }`}
+                              >
+                                {isSusp
+                                  ? t('متوقف', 'Suspended')
+                                  : isExp
+                                  ? t('منتهي', 'Expired')
+                                  : clinic.subscriptionStatus === 'active'
+                                  ? t('مدفوع فعال', 'Active Paid')
+                                  : t('تجريبي', 'Free Trial')}
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                ({dLeft >= 0 ? t(`متبقي ${dLeft} يوم`, `${dLeft}d left`) : t(`منتهي منذ ${Math.abs(dLeft)} يوم`, `${Math.abs(dLeft)}d ago`)})
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 mt-1">
+                              {clinic.ownerName} • {clinic.city} •{' '}
+                              <span dir="ltr" className="font-mono">{clinic.phone}</span> •{' '}
+                              <span dir="ltr" className="font-mono text-teal-700">{clinic.email}</span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={draftPlan}
+                              onChange={(e) =>
+                                setAdminPlanDrafts({ ...adminPlanDrafts, [clinic.id]: e.target.value })
+                              }
+                              className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-slate-50"
+                            >
+                              {Object.values(PLANS).map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {lang === 'ar' ? p.nameAr : p.nameEn} ({formatIQD(p.priceIQD, lang)})
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() => sendOwnerConfirmationToDoctor(clinic)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>{t('إرسال تأكيد واتساب للطبيب', 'WhatsApp Receipt')}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Quick Extension Controls */}
+                        <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOwnerExtendClinic(clinic, 30)}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm"
+                            >
+                              {t('+ تفعيل شهر (30 يوم)', '+1 Month (30d)')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOwnerExtendClinic(clinic, 90)}
+                              className="px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold"
+                            >
+                              {t('+ 3 أشهر (90 يوم)', '+3 Months')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOwnerExtendClinic(clinic, 180)}
+                              className="px-3 py-2 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] disabled:opacity-50 text-white text-xs font-bold"
+                            >
+                              {t('+ 6 أشهر', '+6 Months')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOwnerExtendClinic(clinic, 365)}
+                              className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold"
+                            >
+                              {t('+ سنة كاملة', '+1 Year')}
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] text-slate-500">{t('تاريخ الانتهاء:', 'End Date:')}</span>
+                            <input
+                              type="date"
+                              value={customDateVal}
+                              onChange={(e) =>
+                                setAdminCustomDates({ ...adminCustomDates, [clinic.id]: e.target.value })
+                              }
+                              className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOwnerSetCustomDate(clinic)}
+                              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
+                            >
+                              {t('حفظ التاريخ', 'Set Date')}
+                            </button>
+                            {!OWNER_ADMIN_EMAILS.includes((clinic.email || '').toLowerCase()) && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleOwnerToggleSuspend(clinic)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                                  isSusp
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}
+                              >
+                                {isSusp ? t('إلغاء الإيقاف', 'Unpause') : t('إيقاف مؤقت', 'Suspend')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 6. CLINIC SETTINGS */}
           {activeTab === 'settings' && (
