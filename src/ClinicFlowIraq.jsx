@@ -152,39 +152,25 @@ const IRAQI_CITIES = [
 const PLANS = {
   professional: {
     id: 'professional',
-    nameAr: 'الباقة الاحترافية (Professional)',
-    nameEn: 'Professional Plan',
-    priceIQD: 15000,
+    nameAr: 'الاشتراك الشامل للعيادة (Full Clinic Access)',
+    nameEn: 'Full Clinic All-In-One Subscription',
+    priceIQD: 20000,
     popular: true,
     featuresAr: [
-      'ملفات مرضى وحجوزات غير محدودة + مزامنة فورية',
-      'إدارة الدفعات والأقساط بالدينار العراقي (IQD)',
-      'تذكيرات المواعيد وكشف الحساب عبر واتساب',
-      'نظام متابعة المراجعات ما بعد العلاج',
+      'ملفات مرضى وحجوزات غير محدودة بدون أي قيود',
+      'مزامنة سحابية فورية عبر الهاتف وحاسوب العيادة والسكرتارية',
+      'إدارة الدفعات والأقساط والديون بالدينار العراقي (IQD)',
+      'تذكيرات المواعيد وكشف الحساب المالي عبر واتساب بنقرة واحدة',
+      'نظام متابعة المراجعين وتقويم يومي وأسبوعي متكامل',
+      'قوالب رسائل مخصصة + دعم فني مباشر لعيادات العراق',
     ],
     featuresEn: [
-      'Unlimited patients & appointments + live cloud sync',
-      'Patient IQD payments & installments tracker',
-      'One-click WhatsApp reminders & balance statements',
-      'Post-treatment follow-up tracker',
-    ],
-  },
-  clinic_plus: {
-    id: 'clinic_plus',
-    nameAr: 'باقة المراكز (Clinic Plus)',
-    nameEn: 'Clinic Plus',
-    priceIQD: 25000,
-    featuresAr: [
-      'كل مميزات الباقة الاحترافية',
-      'أطباء وأجهزة متعددة بتزامن فوري',
-      'تقويم يومي وأسبوعي وشهري متقدم',
-      'قوالب رسائل مخصصة + دعم فني أولوية لعيادات العراق',
-    ],
-    featuresEn: [
-      'Everything in Professional Plan',
-      'Multi-doctor & multi-device real-time sync',
-      'Daily, weekly & monthly calendar views',
-      'Custom templates + priority support for Iraqi clinics',
+      'Unlimited patient records & appointment bookings',
+      'Real-time cloud sync across dentist phone & reception PC',
+      'Patient IQD payments, installments & balance tracking',
+      'One-click WhatsApp reminders & patient financial statements',
+      'Post-treatment follow-up tracker & daily/weekly calendar',
+      'Custom bilingual templates + direct Iraqi clinic support',
     ],
   },
 };
@@ -976,7 +962,7 @@ export default function ClinicFlowIraq() {
 
   const handleOwnerExtendClinic = async (clinic, daysToAdd) => {
     if (!supabase || !isOwnerAdmin) return;
-    const chosenPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+    const chosenPlan = 'professional';
     const baseDate = clinic.subscriptionEnd >= todayStr ? clinic.subscriptionEnd : todayStr;
     const nextEnd = addDaysStr(baseDate, daysToAdd);
 
@@ -1020,7 +1006,7 @@ export default function ClinicFlowIraq() {
   const handleOwnerSetCustomDate = async (clinic) => {
     if (!supabase || !isOwnerAdmin) return;
     const targetDate = adminCustomDates[clinic.id] || clinic.subscriptionEnd;
-    const chosenPlan = adminPlanDrafts[clinic.id] || clinic.plan || 'professional';
+    const chosenPlan = 'professional';
     if (!targetDate) return;
     const nextStatus = targetDate < todayStr ? 'expired' : 'active';
 
@@ -3481,7 +3467,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   </div>
                   <div className="text-right">
                     <p className="text-2xl font-bold text-[#0f2942]">
-                      {formatIQD(PLANS[currentClinic.plan]?.priceIQD || 15000, lang)}
+                      {formatIQD(PLANS[currentClinic.plan]?.priceIQD || 20000, lang)}
                       <span className="text-xs font-normal text-slate-500"> / {t('شهرياً', 'month')}</span>
                     </p>
                   </div>
@@ -3515,34 +3501,24 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   </div>
                 </div>
 
-                {/* 2 Plan Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {Object.values(PLANS).map((plan) => {
-                    const isSelected = selectedBillingPlan === plan.id;
-                    const isCurrent = currentClinic.plan === plan.id;
-                    const cycleTotal = plan.priceIQD * activeCycle.months;
-                    return (
-                      <div
-                        key={plan.id}
-                        onClick={() => setSelectedBillingPlan(plan.id)}
-                        className={`bg-white rounded-2xl border p-6 flex flex-col justify-between cursor-pointer transition ${
-                          isSelected
-                            ? 'border-teal-600 ring-2 ring-teal-500 shadow-md'
-                            : 'border-slate-200 shadow-sm hover:border-teal-300'
-                        }`}
-                      >
+                {/* Single All-Inclusive Plan Card (20,000 IQD / Month) */}
+                {(() => {
+                  const plan = PLANS.professional;
+                  const cycleTotal = plan.priceIQD * activeCycle.months;
+                  return (
+                    <div className="bg-white rounded-2xl border-2 border-teal-600 shadow-md p-6 sm:p-7 space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
                         <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="font-bold text-base text-[#0f2942]">
-                              {lang === 'ar' ? plan.nameAr : plan.nameEn}
-                            </h4>
-                            {isCurrent && (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700">
-                                {t('باقتك', 'Current')}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-2xl font-bold text-teal-700 mt-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 mb-1.5">
+                            <Sparkles className="w-3 h-3" />
+                            {t('باقة موحدة شاملة لكل المميزات بدون قيود', 'One Simple All-Inclusive Plan • No Limits')}
+                          </span>
+                          <h4 className="font-bold text-lg text-[#0f2942]">
+                            {lang === 'ar' ? plan.nameAr : plan.nameEn}
+                          </h4>
+                        </div>
+                        <div className="sm:text-right">
+                          <p className="text-3xl font-extrabold text-teal-700">
                             {formatIQD(cycleTotal, lang)}
                             <span className="text-xs font-normal text-slate-500">
                               {' '}
@@ -3550,42 +3526,24 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             </span>
                           </p>
                           {activeCycle.months > 1 && (
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              ({formatIQD(plan.priceIQD, lang)} / {t('شهرياً', 'month')})
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              ({formatIQD(plan.priceIQD, lang)} / {t('شهرياً فقط', 'per month')})
                             </p>
                           )}
-                          <ul className="mt-4 space-y-2 text-xs text-slate-600">
-                            {(lang === 'ar' ? plan.featuresAr : plan.featuresEn).map((feat, i) => (
-                              <li key={i} className="flex items-center gap-2">
-                                <Check className="w-4 h-4 text-teal-600 shrink-0" />
-                                <span>{feat}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        <div className="mt-6 space-y-2">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedBillingPlan(plan.id);
-                              sendSuperQiRenewalWhatsApp(plan.id, activeCycle.id);
-                            }}
-                            className={`w-full py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                              isSelected
-                                ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm'
-                                : 'bg-slate-100 hover:bg-slate-200 text-[#0f2942]'
-                            }`}
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                            <span>{t('تجديد هذه الباقة عبر سوبر كي', 'Renew Plan via SuperQi')}</span>
-                          </button>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm text-slate-700">
+                        {(lang === 'ar' ? plan.featuresAr : plan.featuresEn).map((feat, i) => (
+                          <li key={i} className="flex items-center gap-2.5">
+                            <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                            <span>{feat}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
 
                 {/* SuperQi Payment & Instant WhatsApp Activation Box */}
                 <div className="bg-gradient-to-br from-[#0f2942] to-[#163a5c] text-white rounded-3xl p-6 sm:p-7 shadow-lg space-y-5">
@@ -3714,7 +3672,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
               (c) => c.subscriptionStatus === 'trial' && diffDaysStr(todayStr, c.subscriptionEnd) >= 0
             ).length;
             const monthlyRecurringIQD = activePaidClinics.reduce(
-              (sum, c) => sum + (PLANS[c.plan]?.priceIQD || 15000),
+              (sum, c) => sum + (PLANS[c.plan]?.priceIQD || 20000),
               0
             );
 
@@ -3865,19 +3823,9 @@ I would like to activate/renew my clinic subscription via SuperQi:
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={draftPlan}
-                              onChange={(e) =>
-                                setAdminPlanDrafts({ ...adminPlanDrafts, [clinic.id]: e.target.value })
-                              }
-                              className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-slate-50"
-                            >
-                              {Object.values(PLANS).map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {lang === 'ar' ? p.nameAr : p.nameEn} ({formatIQD(p.priceIQD, lang)})
-                                </option>
-                              ))}
-                            </select>
+                            <span className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold bg-slate-50 text-[#0f2942]">
+                              {formatIQD(PLANS.professional.priceIQD, lang)} / {t('شهرياً', 'mo')}
+                            </span>
 
                             <button
                               type="button"
