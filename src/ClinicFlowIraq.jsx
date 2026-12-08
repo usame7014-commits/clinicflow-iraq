@@ -454,6 +454,31 @@ const ORTHO_WIRES = [
   'Clear Aligner / Retainer',
 ];
 
+const BEAUTY_TREATMENT_TYPES = [
+  { id: 'filler', ar: 'فيلر (Dermal Filler)', en: 'Dermal Filler' },
+  { id: 'botox', ar: 'بوتوكس (Botox)', en: 'Botox' },
+  { id: 'hydrafacial', ar: 'هيدرافيشل وتنظيف بشرة (HydraFacial)', en: 'HydraFacial' },
+  { id: 'laser', ar: 'ليزر (Laser Treatment)', en: 'Laser Treatment' },
+  { id: 'prp_meso', ar: 'بلازما / ميزوثيرابي (PRP / Mesotherapy)', en: 'PRP / Mesotherapy' },
+  { id: 'skin_booster', ar: 'إبر نضارة / سكن بوستر (Skin Booster)', en: 'Skin Booster / Profhilo' },
+  { id: 'threads', ar: 'خيوط تجميلية (Threads)', en: 'Aesthetic Threads' },
+  { id: 'peeling', ar: 'تقشير كيميائي / بارد (Chemical Peel)', en: 'Chemical / Cold Peel' },
+  { id: 'other_beauty', ar: 'إجراء تجميلي آخر (Other Aesthetic)', en: 'Other Aesthetic Treatment' },
+];
+
+const BEAUTY_ZONE_PRESETS = [
+  { ar: 'الشفاه (Lips)', en: 'Lips' },
+  { ar: 'الجبهة والعبسة (Forehead & Glabella)', en: 'Forehead & Glabella' },
+  { ar: 'حول العين (Crow’s Feet / Tear Trough)', en: 'Periorbital / Under-Eye' },
+  { ar: 'الخدود والوجنات (Cheeks)', en: 'Cheeks' },
+  { ar: 'تحديد الفك والذقن (Jawline & Chin)', en: 'Jawline & Chin' },
+  { ar: 'خطوط الابتسامة (Nasolabial Folds)', en: 'Nasolabial Folds' },
+  { ar: 'الابتسامة اللثوية (Gummy Smile Botox)', en: 'Gummy Smile' },
+  { ar: 'العضلة الماضغة (Masseter Botox)', en: 'Masseter' },
+  { ar: 'كامل الوجه والرقبة (Full Face & Neck)', en: 'Full Face & Neck' },
+  { ar: 'كامل الجسم / ليزر (Body Laser)', en: 'Full Body / Laser Zones' },
+];
+
 function getEmptyClinicalChart() {
   return {
     endoCases: [],
@@ -470,6 +495,8 @@ function getEmptyClinicalChart() {
       elasticsChainNotes: '',
       nextVisitPlan: '',
     },
+    beautyCases: [],
+    beautyParagraph: '',
   };
 }
 
@@ -480,6 +507,8 @@ function normalizeClinicalChart(raw) {
     endoCases: Array.isArray(raw.endoCases) ? raw.endoCases : [],
     prosthoCases: Array.isArray(raw.prosthoCases) ? raw.prosthoCases : [],
     ortho: raw.ortho && typeof raw.ortho === 'object' ? { ...base.ortho, ...raw.ortho } : base.ortho,
+    beautyCases: Array.isArray(raw.beautyCases) ? raw.beautyCases : [],
+    beautyParagraph: typeof raw.beautyParagraph === 'string' ? raw.beautyParagraph : '',
   };
 }
 
@@ -1356,7 +1385,8 @@ function generateClinicAiReply(questionRaw, clinic, lang = 'ar') {
     { keys: ['قلع', 'خلع', 'ضرس', 'عقل', 'extract', 'wisdom'], labelAr: 'قلع الأسنان' },
     { keys: ['تقويم', 'شفاف', 'ortho', 'brace'], labelAr: 'تقويم الأسنان' },
     { keys: ['زراعة', 'زرع', 'implant'], labelAr: 'زراعة الأسنان' },
-    { keys: ['تبييض', 'ليزر', 'whiten', 'bleach'], labelAr: 'تبييض الأسنان' },
+    { keys: ['تبييض', 'whiten', 'bleach'], labelAr: 'تبييض الأسنان' },
+    { keys: ['فيلر', 'فلر', 'بوتوكس', 'بوتكس', 'هيدرافيشل', 'هايدرافيشل', 'ليزر', 'نضارة', 'بلازما', 'ميزو', 'بشرة', 'تجميل', 'filler', 'botox', 'hydra', 'laser', 'prp', 'skin'], labelAr: 'التجميل والعناية بالبشرة والليزر' },
     { keys: ['كشف', 'فحص', 'استشار', 'معاين', 'check', 'consult'], labelAr: 'الكشف والاستشارة' },
   ];
 
@@ -1897,6 +1927,8 @@ function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, o
                   <option value="تغليف زركون / تجميل">{pT('تغليف زركون / ابتسامة', 'Zirconia Crown / Smile')}</option>
                   <option value="تقويم الأسنان">{pT('تقويم الأسنان', 'Orthodontics')}</option>
                   <option value="قلع سن">{pT('قلع سن', 'Tooth Extraction')}</option>
+                  <option value="تجميل (فيلر / بوتوكس / نضارة)">{pT('جلسة تجميل (فيلر / بوتوكس / إبر نضارة)', 'Aesthetics (Filler / Botox / Skin Booster)')}</option>
+                  <option value="هيدرافيشل / ليزر وعناية بالبشرة">{pT('جلسة هيدرافيشل / ليزر وعناية بالبشرة', 'HydraFacial / Laser & Skincare')}</option>
                 </select>
               </div>
             </div>
@@ -2939,6 +2971,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
       if (chart.endoCases.length > 0) setPatientDetailTab('endo');
       else if (chart.prosthoCases.length > 0) setPatientDetailTab('prostho');
       else if (chart.ortho?.active) setPatientDetailTab('ortho');
+      else if (chart.beautyCases.length > 0 || (chart.beautyParagraph || '').trim()) setPatientDetailTab('beauty');
       else setPatientDetailTab('endo');
     }
   }, [selectedPatientId]);
@@ -2985,7 +3018,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
       `تحديث السجل السريري التخصصي للمريض: ${patient.fullName}`,
       `Updated specialty clinical chart for: ${patient.fullName}`
     );
-    notify('تم حفظ السجل السريري (عصب / تركيبات / تقويم) سحابياً!', 'Specialty clinical chart saved & synced!');
+    notify('تم حفظ السجل السريري والتجميلي (عصب / تركيبات / تقويم / تجميل) سحابياً!', 'Clinical & Beauty chart saved & synced!');
   };
 
   const handleRecordInstallment = async (patient) => {
@@ -4435,7 +4468,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             const hasEndo = cc.endoCases.length > 0;
                             const hasProstho = cc.prosthoCases.length > 0;
                             const hasOrtho = cc.ortho?.active;
-                            if (!hasEndo && !hasProstho && !hasOrtho) return null;
+                            const hasBeauty = cc.beautyCases.length > 0 || Boolean((cc.beautyParagraph || '').trim());
+                            if (!hasEndo && !hasProstho && !hasOrtho && !hasBeauty) return null;
                             return (
                               <div className="mt-2.5 flex flex-wrap gap-1.5">
                                 {cc.endoCases.map((ec) => {
@@ -4468,6 +4502,24 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                     ✨ {t(`تقويم شهر ${cc.ortho.monthNumber}`, `Ortho M${cc.ortho.monthNumber}`)} • U:{' '}
                                     <span dir="ltr">{cc.ortho.upperWire}</span> | L:{' '}
                                     <span dir="ltr">{cc.ortho.lowerWire}</span>
+                                  </span>
+                                )}
+                                {cc.beautyCases.map((bc) => {
+                                  const btObj = BEAUTY_TREATMENT_TYPES.find((b) => b.id === bc.treatmentType);
+                                  return (
+                                    <span
+                                      key={bc.id}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-fuchsia-50 text-fuchsia-800 border border-fuchsia-200 text-[11px] font-bold"
+                                    >
+                                      💆‍♀️ {lang === 'ar' ? btObj?.ar?.split(' (')[0] : btObj?.en}
+                                      {bc.area ? ` • ${bc.area.split(' (')[0]}` : ''}
+                                      {bc.doseOrSession ? ` (${bc.doseOrSession})` : ''}
+                                    </span>
+                                  );
+                                })}
+                                {cc.beautyCases.length === 0 && Boolean((cc.beautyParagraph || '').trim()) && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-fuchsia-50 text-fuchsia-800 border border-fuchsia-200 text-[11px] font-bold">
+                                    💆‍♀️ {t('سجل تجميل وبشرة', 'Beauty & Aesthetics Note')}
                                   </span>
                                 )}
                               </div>
@@ -6051,8 +6103,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {t(
-                    'السجل السريري التخصصي (حشوات الجذور • التيجان والجسور • تقويم الأسنان • الدفعات)',
-                    'Specialty Clinical Record (Endodontics • Crown & Bridge • Orthodontics • IQD Payments)'
+                    'السجل السريري والتجميلي (علاج العصب • التيجان والجسور • التقويم • التجميل والفيلر والليزر • الدفعات)',
+                    'Clinical & Aesthetic Record (Endo • Crown & Bridge • Ortho • Beauty/Filler/Botox/Laser • IQD)'
                   )}
                 </p>
               </div>
@@ -6065,18 +6117,18 @@ I would like to activate/renew my clinic subscription via SuperQi:
               </button>
             </div>
 
-            {/* 4-Tab Specialty Switcher */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-100 p-1.5 rounded-2xl shrink-0">
+            {/* 5-Tab Specialty Switcher (Dental + Aesthetics + IQD) */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-slate-100 p-1.5 rounded-2xl shrink-0">
               {[
                 {
                   id: 'endo',
                   ar: `علاج العصب (${clinicalDraft.endoCases.length})`,
-                  en: `Endodontics (${clinicalDraft.endoCases.length})`,
+                  en: `Endo (${clinicalDraft.endoCases.length})`,
                 },
                 {
                   id: 'prostho',
                   ar: `التيجان والجسور (${clinicalDraft.prosthoCases.length})`,
-                  en: `Crown & Bridge (${clinicalDraft.prosthoCases.length})`,
+                  en: `Crown/Bridge (${clinicalDraft.prosthoCases.length})`,
                 },
                 {
                   id: 'ortho',
@@ -6086,6 +6138,11 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   en: clinicalDraft.ortho?.active
                     ? `Ortho (M${clinicalDraft.ortho.monthNumber})`
                     : 'Orthodontics',
+                },
+                {
+                  id: 'beauty',
+                  ar: `التجميل والليزر (${clinicalDraft.beautyCases.length})`,
+                  en: `Beauty & Laser (${clinicalDraft.beautyCases.length})`,
                 },
                 {
                   id: 'payments',
@@ -7035,6 +7092,307 @@ I would like to activate/renew my clinic subscription via SuperQi:
                         </div>
                       </div>
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================= */}
+              {/* TAB 3.5: BEAUTY & AESTHETICS (FILLER, BOTOX, HYDRAFACIAL, LASER + BEAUTY PARAGRAPH) */}
+              {/* ========================================================= */}
+              {patientDetailTab === 'beauty' && (
+                <div className="space-y-4">
+                  {/* Top Header & Add Session Button */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-fuchsia-50/80 border border-fuchsia-200 p-3.5 rounded-2xl">
+                    <div>
+                      <h4 className="font-bold text-sm text-fuchsia-950">
+                        {t(
+                          'قسم التجميل والعناية بالبشرة والليزر (Filler • Botox • HydraFacial • Laser)',
+                          'Beauty, Aesthetics & Laser Record (Filler • Botox • HydraFacial • Laser)'
+                        )}
+                      </h4>
+                      <p className="text-[11px] text-fuchsia-800">
+                        {t(
+                          'اكتب فقرة التجميل الشاملة للمراجع أو وثّق جلسات الفيلر والبوتوكس والهيدرافيشل والليزر (المادة، الكمية ml/Units، المنطقة، ورقم الجلسة).',
+                          'Write a detailed Beauty & Aesthetic paragraph and log Filler, Botox, HydraFacial, Laser, or Skin Booster sessions.'
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newBeauty = {
+                          id: 'bty_' + Date.now(),
+                          treatmentType: 'filler',
+                          customTypeName: '',
+                          area: '',
+                          productDevice: '',
+                          doseOrSession: '',
+                          sessionDate: todayStr,
+                          nextRetouchDate: '',
+                          notes: '',
+                        };
+                        setClinicalDraft((prev) => ({
+                          ...prev,
+                          beautyCases: [newBeauty, ...(prev.beautyCases || [])],
+                        }));
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-700 text-white text-xs font-bold shrink-0 shadow-sm"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{t('+ إضافة جلسة تجميل / ليزر', '+ Add Beauty / Laser Session')}</span>
+                    </button>
+                  </div>
+
+                  {/* Dedicated Beauty & Aesthetic Clinical Paragraph (Free-Form Detailed Summary) */}
+                  <div className="bg-white rounded-2xl border-2 border-fuchsia-200 p-4 space-y-2.5 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-extrabold text-fuchsia-950 flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-fuchsia-600" />
+                        <span>
+                          {t(
+                            'فقرة التجميل والعلاجات التجميلية الخاصة بالمريض (Beauty & Aesthetic Paragraph):',
+                            'Patient Beauty & Aesthetic Treatment Paragraph:'
+                          )}
+                        </span>
+                      </label>
+                      {/* 1-Tap Quick Insert Tags for Fast Charting */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[
+                          { ar: '+ فيلر', en: '+ Filler', txtAr: '• فيلر (المنطقة / النوع / الكمية ml): ', txtEn: '• Filler (Zone / Brand / ml): ' },
+                          { ar: '+ بوتوكس', en: '+ Botox', txtAr: '• بوتوكس (المنطقة / عدد الوحدات Units): ', txtEn: '• Botox (Zone / Units): ' },
+                          { ar: '+ هيدرافيشل', en: '+ HydraFacial', txtAr: '• جلسة هيدرافيشل وتنظيف بشرة (السيروم / الملاحظات): ', txtEn: '• HydraFacial Session (Serums / Notes): ' },
+                          { ar: '+ ليزر', en: '+ Laser', txtAr: '• جلسة ليزر (الجهاز / الدرجة J/cm2 / رقم الجلسة): ', txtEn: '• Laser Session (Device / Fluence / Session #): ' },
+                          { ar: '+ إبر نضارة/بلازما', en: '+ PRP/Booster', txtAr: '• إبر نضارة / بلازما (المادة / الجلسة): ', txtEn: '• Skin Booster / PRP: ' },
+                        ].map((chip, cIdx) => (
+                          <button
+                            key={cIdx}
+                            type="button"
+                            onClick={() => {
+                              const snippet = lang === 'ar' ? chip.txtAr : chip.txtEn;
+                              setClinicalDraft((prev) => {
+                                const cur = (prev.beautyParagraph || '').trim();
+                                return {
+                                  ...prev,
+                                  beautyParagraph: cur ? `${cur}
+${snippet}` : snippet,
+                                };
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded-lg bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200 text-[10px] font-bold"
+                          >
+                            {lang === 'ar' ? chip.ar : chip.en}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={5}
+                      value={clinicalDraft.beautyParagraph || ''}
+                      onChange={(e) =>
+                        setClinicalDraft((prev) => ({
+                          ...prev,
+                          beautyParagraph: e.target.value,
+                        }))
+                      }
+                      placeholder={t(
+                        'اكتب هنا تفاصيل الإجراءات التجميلية للمريض بحرية (مثال: تم حقن 1ml فيلر شفة نوع Stylage M مع بوتوكس جبهة وعبسة 45 وحدة، أو جلسة هيدرافيشل عميق / ليزر الجلسة الثالثة، نوع البشرة، الحساسية، وتعليمات ما بعد الجلسة أو موعد الرتوش)...',
+                        'Write full aesthetic notes here (e.g. 1ml lip filler Stylage M, 45U forehead/glabella Botox, HydraFacial protocol, Laser settings & session #, skin sensitivity, aftercare & retouch plan)...'
+                      )}
+                      className="w-full p-3.5 rounded-xl border border-slate-300 text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-fuchsia-500"
+                    />
+                  </div>
+
+                  {/* Structured Beauty / Filler / Botox / HydraFacial / Laser Sessions List */}
+                  {(clinicalDraft.beautyCases || []).length === 0 ? (
+                    <div className="text-center py-6 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+                      {t(
+                        'يمكنك الاكتفاء بكتابة فقرة التجميل بالأعلى، أو الضغط على (+ إضافة جلسة تجميل / ليزر) لتوثيق كل جلسة وتاريخ الرتوش بشكل منفصل.',
+                        'You can use the Beauty Paragraph above or click "+ Add Beauty / Laser Session" to log individual procedures and retouch dates.'
+                      )}
+                    </div>
+                  ) : (
+                    (clinicalDraft.beautyCases || []).map((bc, idx) => (
+                      <div
+                        key={bc.id}
+                        className="p-4 rounded-2xl border border-fuchsia-200 bg-white shadow-sm space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                          <span className="text-xs font-extrabold text-fuchsia-800 bg-fuchsia-50 px-2.5 py-1 rounded-lg border border-fuchsia-200">
+                            💆‍♀️ {t(`جلسة تجميل #${idx + 1}`, `Aesthetic Session #${idx + 1}`)} —{' '}
+                            {lang === 'ar'
+                              ? BEAUTY_TREATMENT_TYPES.find((b) => b.id === bc.treatmentType)?.ar
+                              : BEAUTY_TREATMENT_TYPES.find((b) => b.id === bc.treatmentType)?.en}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                beautyCases: prev.beautyCases.filter((x) => x.id !== bc.id),
+                              }))
+                            }
+                            className="text-xs text-rose-600 hover:underline flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t('حذف الجلسة', 'Remove')}</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('نوع الإجراء التجميلي', 'Treatment Type')}
+                            </label>
+                            <select
+                              value={bc.treatmentType}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, treatmentType: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-fuchsia-300 text-xs font-bold bg-fuchsia-50/40 text-fuchsia-950"
+                            >
+                              {BEAUTY_TREATMENT_TYPES.map((bt) => (
+                                <option key={bt.id} value={bt.id}>
+                                  {lang === 'ar' ? bt.ar : bt.en}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('المنطقة المعالجة (Zone / Area)', 'Treated Zone / Area')}
+                            </label>
+                            <input
+                              type="text"
+                              list={`beauty-zones-${bc.id}`}
+                              placeholder={t('مثال: الشفاه، الجبهة، كامل الوجه...', 'e.g. Lips, Forehead, Full Face...')}
+                              value={bc.area || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, area: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                            />
+                            <datalist id={`beauty-zones-${bc.id}`}>
+                              {BEAUTY_ZONE_PRESETS.map((zp, zIdx) => (
+                                <option key={zIdx} value={lang === 'ar' ? zp.ar : zp.en} />
+                              ))}
+                            </datalist>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('المادة / البراند / جهاز الليزر', 'Brand / Product / Laser Device')}
+                            </label>
+                            <input
+                              type="text"
+                              placeholder={t('مثال: Juvederm, Dysport, Candela...', 'e.g. Juvederm, Dysport, Candela...')}
+                              value={bc.productDevice || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, productDevice: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('الكمية (ml / Units) أو رقم الجلسة', 'Dose (ml / Units) or Session #')}
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              placeholder={t('1.0 ml / 50 Units / Session 3', '1.0 ml / 50 Units / Session 3')}
+                              value={bc.doseOrSession || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, doseOrSession: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('تاريخ الجلسة', 'Session Date')}
+                            </label>
+                            <input
+                              type="date"
+                              value={bc.sessionDate || todayStr}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, sessionDate: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('موعد الرتوش / الجلسة القادمة (اختياري)', 'Retouch / Next Session Date')}
+                            </label>
+                            <input
+                              type="date"
+                              value={bc.nextRetouchDate || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  beautyCases: prev.beautyCases.map((x) =>
+                                    x.id === bc.id ? { ...x, nextRetouchDate: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <input
+                            type="text"
+                            placeholder={t(
+                              'ملاحظات الجلسة (رقم اللوت Lot#، إعدادات الليزر، استجابة البشرة، ملاحظات الرتوش)...',
+                              'Session notes (Lot #, laser settings, skin response, retouch notes)...'
+                            )}
+                            value={bc.notes || ''}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                beautyCases: prev.beautyCases.map((x) =>
+                                  x.id === bc.id ? { ...x, notes: e.target.value } : x
+                                ),
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                          />
+                        </div>
+                      </div>
+                    ))
                   )}
                 </div>
               )}
