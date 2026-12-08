@@ -490,6 +490,392 @@ function getToothArchFromFdi(toothStr) {
   return 'Upper';
 }
 
+// Convert internal FDI string ('16', '24', '36', '46') -> Iraqi Clinical Palmer Quadrant Display ('UR 6', 'UL 4', 'LL 6', 'LR 6')
+function formatPalmerTooth(fdiStr, lang = 'ar') {
+  const s = String(fdiStr || '').trim();
+  if (s.length !== 2) return s;
+  const q = s[0];
+  const num = s[1]; // 1 to 8 from midline!
+  if (q === '1') return lang === 'ar' ? `علوي يمين ${num} (UR${num})` : `UR ${num}`;
+  if (q === '2') return lang === 'ar' ? `علوي يسار ${num} (UL${num})` : `UL ${num}`;
+  if (q === '3') return lang === 'ar' ? `سفلي يسار ${num} (LL${num})` : `LL ${num}`;
+  if (q === '4') return lang === 'ar' ? `سفلي يمين ${num} (LR${num})` : `LR ${num}`;
+  return `${num}`;
+}
+
+function formatPalmerShort(fdiStr) {
+  const s = String(fdiStr || '').trim();
+  if (s.length !== 2) return s;
+  const q = s[0];
+  const num = s[1];
+  if (q === '1') return `UR${num}`;
+  if (q === '2') return `UL${num}`;
+  if (q === '3') return `LL${num}`;
+  if (q === '4') return `LR${num}`;
+  return s;
+}
+
+// Anatomical U-Shaped Top-Down Occlusal Coordinates (Upper & Lower Arches, 16 Teeth Each, Numbered 1-8 per Quadrant)
+const OCCLUSAL_TEETH_LAYOUT = [
+  // UPPER RIGHT (UR 8 -> UR 1, dentist view left side)
+  { fdi: '18', num: '8', q: 'UR', arch: 'Upper', kind: 'molar', x: 64, y: 186, rot: -84 },
+  { fdi: '17', num: '7', q: 'UR', arch: 'Upper', kind: 'molar', x: 68, y: 152, rot: -77 },
+  { fdi: '16', num: '6', q: 'UR', arch: 'Upper', kind: 'molar', x: 76, y: 118, rot: -67 },
+  { fdi: '15', num: '5', q: 'UR', arch: 'Upper', kind: 'premolar', x: 89, y: 89, rot: -54 },
+  { fdi: '14', num: '4', q: 'UR', arch: 'Upper', kind: 'premolar', x: 106, y: 65, rot: -41 },
+  { fdi: '13', num: '3', q: 'UR', arch: 'Upper', kind: 'canine', x: 127, y: 46, rot: -28 },
+  { fdi: '12', num: '2', q: 'UR', arch: 'Upper', kind: 'incisor', x: 151, y: 34, rot: -15 },
+  { fdi: '11', num: '1', q: 'UR', arch: 'Upper', kind: 'central', x: 177, y: 28, rot: -5 },
+
+  // UPPER LEFT (UL 1 -> UL 8, dentist view right side)
+  { fdi: '21', num: '1', q: 'UL', arch: 'Upper', kind: 'central', x: 203, y: 28, rot: 5 },
+  { fdi: '22', num: '2', q: 'UL', arch: 'Upper', kind: 'incisor', x: 229, y: 34, rot: 15 },
+  { fdi: '23', num: '3', q: 'UL', arch: 'Upper', kind: 'canine', x: 253, y: 46, rot: 28 },
+  { fdi: '24', num: '4', q: 'UL', arch: 'Upper', kind: 'premolar', x: 274, y: 65, rot: 41 },
+  { fdi: '25', num: '5', q: 'UL', arch: 'Upper', kind: 'premolar', x: 291, y: 89, rot: 54 },
+  { fdi: '26', num: '6', q: 'UL', arch: 'Upper', kind: 'molar', x: 304, y: 118, rot: 67 },
+  { fdi: '27', num: '7', q: 'UL', arch: 'Upper', kind: 'molar', x: 312, y: 152, rot: 77 },
+  { fdi: '28', num: '8', q: 'UL', arch: 'Upper', kind: 'molar', x: 316, y: 186, rot: 84 },
+
+  // LOWER RIGHT (LR 8 -> LR 1, dentist view bottom-left)
+  { fdi: '48', num: '8', q: 'LR', arch: 'Lower', kind: 'molar', x: 68, y: 248, rot: 84 },
+  { fdi: '47', num: '7', q: 'LR', arch: 'Lower', kind: 'molar', x: 73, y: 282, rot: 76 },
+  { fdi: '46', num: '6', q: 'LR', arch: 'Lower', kind: 'molar', x: 82, y: 315, rot: 65 },
+  { fdi: '45', num: '5', q: 'LR', arch: 'Lower', kind: 'premolar', x: 96, y: 344, rot: 52 },
+  { fdi: '44', num: '4', q: 'LR', arch: 'Lower', kind: 'premolar', x: 114, y: 368, rot: 39 },
+  { fdi: '43', num: '3', q: 'LR', arch: 'Lower', kind: 'canine', x: 135, y: 386, rot: 26 },
+  { fdi: '42', num: '2', q: 'LR', arch: 'Lower', kind: 'incisor', x: 157, y: 397, rot: 14 },
+  { fdi: '41', num: '1', q: 'LR', arch: 'Lower', kind: 'incisor', x: 179, y: 402, rot: 4 },
+
+  // LOWER LEFT (LL 1 -> LL 8, dentist view bottom-right)
+  { fdi: '31', num: '1', q: 'LL', arch: 'Lower', kind: 'incisor', x: 201, y: 402, rot: -4 },
+  { fdi: '32', num: '2', q: 'LL', arch: 'Lower', kind: 'incisor', x: 223, y: 397, rot: -14 },
+  { fdi: '33', num: '3', q: 'LL', arch: 'Lower', kind: 'canine', x: 245, y: 386, rot: -26 },
+  { fdi: '34', num: '4', q: 'LL', arch: 'Lower', kind: 'premolar', x: 266, y: 368, rot: -39 },
+  { fdi: '35', num: '5', q: 'LL', arch: 'Lower', kind: 'premolar', x: 284, y: 344, rot: -52 },
+  { fdi: '36', num: '6', q: 'LL', arch: 'Lower', kind: 'molar', x: 298, y: 315, rot: -65 },
+  { fdi: '37', num: '7', q: 'LL', arch: 'Lower', kind: 'molar', x: 307, y: 282, rot: -76 },
+  { fdi: '38', num: '8', q: 'LL', arch: 'Lower', kind: 'molar', x: 312, y: 248, rot: -84 },
+];
+
+// Interactive Top-Down Occlusal Arch Picker + Palmer Quadrant 1-8 Cross Grid
+function OcclusalQuadrantToothPicker({
+  selectedTeeth = [],
+  ponticTeeth = [],
+  onSelectTooth,
+  accent = 'rose', // 'rose' for Endodontics | 'indigo' for Crown & Bridge
+  multiSelect = false,
+  lang = 'ar',
+}) {
+  const isAr = lang === 'ar';
+  const activeFill = accent === 'rose' ? '#e11d48' : '#4f46e5';
+  const activeStroke = accent === 'rose' ? '#9f1239' : '#312e81';
+  const activeSoftBg = accent === 'rose' ? 'bg-rose-600 text-white border-rose-700' : 'bg-indigo-600 text-white border-indigo-700';
+  const hoverBorder = accent === 'rose' ? 'hover:border-rose-400' : 'hover:border-indigo-400';
+
+  return (
+    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-extrabold text-[#0f2942]">
+            {isAr
+              ? 'مخطط الفكين من الأعلى (Occlusal View) — ترقيم الأرباع (1 إلى 8 لكل ربع / 16 سن لكل فك)'
+              : 'Top-Down Occlusal Arch View — Quadrant Numbering (1 to 8 per Quadrant • 16 Teeth/Arch)'}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {multiSelect
+              ? isAr
+                ? 'اضغط مباشرة على السن في الرسم التشريحي أو في شبكة الأرباع لتحديد أو إلغاء تحديد الأسنان'
+                : 'Tap teeth directly on the occlusal arch or Palmer cross grid to toggle selection'
+              : isAr
+              ? 'اضغط مباشرة على السن من الرسم العلوي/السفلي لاختياره فوراً'
+              : 'Tap any tooth on the top-down upper/lower arch to select it'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-[11px] font-bold">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-700">
+            <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: activeFill }} />
+            {isAr ? 'السن المحدد' : 'Selected'}
+          </span>
+          {ponticTeeth.length > 0 && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-800">
+              <span className="w-2.5 h-2.5 rounded-full inline-block bg-amber-400" />
+              {isAr ? 'دمية جسر (Pontic)' : 'Bridge Pontic'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+        {/* LEFT: ANATOMICAL TOP-DOWN OCCLUSAL ARCH SVG (32 TEETH LOOKING DOWN ON OCCLUSAL SURFACES) */}
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-2 flex flex-col items-center">
+          <svg
+            viewBox="0 0 380 434"
+            className="w-full max-w-[330px] h-auto select-none"
+            dir="ltr"
+          >
+            {/* Soft Gingival Arch Horse-Shoe Guides */}
+            <path
+              d="M 64 190 C 64 72, 125 25, 190 25 C 255 25, 316 72, 316 190"
+              fill="none"
+              stroke="#ffe4e6"
+              strokeWidth="34"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 68 245 C 68 355, 128 404, 190 404 C 252 404, 312 355, 312 245"
+              fill="none"
+              stroke="#ffe4e6"
+              strokeWidth="32"
+              strokeLinecap="round"
+            />
+
+            {/* Quadrant Crosshair Midlines (Vertical Sagittal Midline + Horizontal Occlusal Plane) */}
+            <line x1="190" y1="8" x2="190" y2="426" stroke="#cbd5e1" strokeWidth="1.5" strokeDasharray="4 4" />
+            <line x1="22" y1="217" x2="358" y2="217" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="5 4" />
+
+            {/* Quadrant Labels inside Arch */}
+            <text x="135" y="130" textAnchor="middle" className="fill-slate-400 text-[10px] font-bold">
+              UR (1-8)
+            </text>
+            <text x="245" y="130" textAnchor="middle" className="fill-slate-400 text-[10px] font-bold">
+              UL (1-8)
+            </text>
+            <text x="190" y="160" textAnchor="middle" className="fill-teal-700 text-[11px] font-extrabold">
+              {isAr ? 'الفك العلوي • Upper (16)' : 'Upper Arch (16)'}
+            </text>
+
+            <text x="82" y="212" textAnchor="middle" className="fill-slate-500 text-[9px] font-bold">
+              {isAr ? 'يمين المريض (R)' : 'Patient Right (R)'}
+            </text>
+            <text x="298" y="212" textAnchor="middle" className="fill-slate-500 text-[9px] font-bold">
+              {isAr ? 'يسار المريض (L)' : 'Patient Left (L)'}
+            </text>
+
+            <text x="190" y="276" textAnchor="middle" className="fill-teal-700 text-[11px] font-extrabold">
+              {isAr ? 'الفك السفلي • Lower (16)' : 'Lower Arch (16)'}
+            </text>
+            <text x="135" y="306" textAnchor="middle" className="fill-slate-400 text-[10px] font-bold">
+              LR (1-8)
+            </text>
+            <text x="245" y="306" textAnchor="middle" className="fill-slate-400 text-[10px] font-bold">
+              LL (1-8)
+            </text>
+
+            {/* Render All 32 Occlusal Teeth (1-8 in each of the 4 Quadrants) */}
+            {OCCLUSAL_TEETH_LAYOUT.map((tooth) => {
+              const isSelected = selectedTeeth.includes(tooth.fdi);
+              const isPontic = !isSelected && ponticTeeth.includes(tooth.fdi);
+
+              // Realistic top-down occlusal proportions by tooth class
+              let w = 22;
+              let h = 18;
+              let rx = 7;
+              if (tooth.kind === 'molar') {
+                w = 27;
+                h = 23;
+                rx = 7;
+              } else if (tooth.kind === 'premolar') {
+                w = 22;
+                h = 18;
+                rx = 8;
+              } else if (tooth.kind === 'canine') {
+                w = 19;
+                h = 18;
+                rx = 9;
+              } else if (tooth.kind === 'central') {
+                w = 21;
+                h = 15;
+                rx = 5;
+              } else {
+                w = 18;
+                h = 14;
+                rx = 5;
+              }
+
+              const fillCol = isSelected ? activeFill : isPontic ? '#fbbf24' : '#ffffff';
+              const strokeCol = isSelected ? activeStroke : isPontic ? '#b45309' : '#475569';
+              const textCol = isSelected ? '#ffffff' : isPontic ? '#78350f' : '#0f2942';
+              const grooveCol = isSelected ? 'rgba(255,255,255,0.38)' : '#cbd5e1';
+
+              return (
+                <g
+                  key={tooth.fdi}
+                  onClick={() => onSelectTooth(tooth.fdi)}
+                  className="cursor-pointer transition-transform"
+                  style={{ transformOrigin: `${tooth.x}px ${tooth.y}px` }}
+                >
+                  <title>{`${tooth.q} ${tooth.num} (FDI #${tooth.fdi})`}</title>
+                  <g transform={`translate(${tooth.x}, ${tooth.y}) rotate(${tooth.rot})`}>
+                    {/* Outer Occlusal Crown Outline */}
+                    <rect
+                      x={-w / 2}
+                      y={-h / 2}
+                      width={w}
+                      height={h}
+                      rx={rx}
+                      fill={fillCol}
+                      stroke={strokeCol}
+                      strokeWidth={isSelected ? 2.4 : 1.5}
+                    />
+                    {/* Subtle Anatomical Occlusal Fissure / Developmental Grooves on Molars & Premolars */}
+                    {tooth.kind === 'molar' && (
+                      <>
+                        <line x1={-w * 0.28} y1={0} x2={w * 0.28} y2={0} stroke={grooveCol} strokeWidth="1.1" />
+                        <line x1={0} y1={-h * 0.28} x2={0} y2={h * 0.28} stroke={grooveCol} strokeWidth="1.1" />
+                      </>
+                    )}
+                    {tooth.kind === 'premolar' && (
+                      <line x1={-w * 0.24} y1={0} x2={w * 0.24} y2={0} stroke={grooveCol} strokeWidth="1.1" />
+                    )}
+                  </g>
+
+                  {/* Upright Quadrant Number (1 to 8) Centered Clearly on Occlusal Surface */}
+                  <text
+                    x={tooth.x}
+                    y={tooth.y + 4}
+                    textAnchor="middle"
+                    fill={textCol}
+                    fontSize="11.5"
+                    fontWeight="800"
+                    className="pointer-events-none"
+                  >
+                    {tooth.num}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        {/* RIGHT: CLASSIC IRAQI PALMER CROSS CHART (8..1 | 1..8 OVER 8..1 | 1..8) FOR RAPID SELECTION */}
+        <div className="lg:col-span-5 space-y-3">
+          <div className="bg-white rounded-2xl border border-slate-200 p-3 space-y-2" dir="ltr">
+            <p className="text-[11px] font-extrabold text-center text-[#0f2942]">
+              {isAr ? 'شبكة الأرباع السريعة (Palmer Chart 1–8)' : 'Palmer Quadrant Cross Chart (1–8)'}
+            </p>
+
+            {/* Upper Quadrants Row: UR (8..1) | UL (1..8) */}
+            <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 px-1">
+              <span>UR (علوي يمين)</span>
+              <span>UL (علوي يسار)</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 border-b-2 border-slate-400 pb-2">
+              {/* UR 8->1 */}
+              <div className="grid grid-cols-8 gap-0.5 pr-1.5 border-r-2 border-slate-400">
+                {FDI_UPPER_RIGHT.map((fdi) => {
+                  const active = selectedTeeth.includes(fdi);
+                  return (
+                    <button
+                      key={fdi}
+                      type="button"
+                      onClick={() => onSelectTooth(fdi)}
+                      title={`UR ${fdi[1]} (#${fdi})`}
+                      className={`h-7 rounded text-[11px] font-extrabold border transition ${
+                        active ? activeSoftBg : `bg-slate-50 text-slate-800 border-slate-200 ${hoverBorder}`
+                      }`}
+                    >
+                      {fdi[1]}
+                    </button>
+                  );
+                })}
+              </div>
+              {/* UL 1->8 */}
+              <div className="grid grid-cols-8 gap-0.5 pl-0.5">
+                {FDI_UPPER_LEFT.map((fdi) => {
+                  const active = selectedTeeth.includes(fdi);
+                  return (
+                    <button
+                      key={fdi}
+                      type="button"
+                      onClick={() => onSelectTooth(fdi)}
+                      title={`UL ${fdi[1]} (#${fdi})`}
+                      className={`h-7 rounded text-[11px] font-extrabold border transition ${
+                        active ? activeSoftBg : `bg-slate-50 text-slate-800 border-slate-200 ${hoverBorder}`
+                      }`}
+                    >
+                      {fdi[1]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Lower Quadrants Row: LR (8..1) | LL (1..8) */}
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              {/* LR 8->1 */}
+              <div className="grid grid-cols-8 gap-0.5 pr-1.5 border-r-2 border-slate-400">
+                {FDI_LOWER_RIGHT.map((fdi) => {
+                  const active = selectedTeeth.includes(fdi);
+                  return (
+                    <button
+                      key={fdi}
+                      type="button"
+                      onClick={() => onSelectTooth(fdi)}
+                      title={`LR ${fdi[1]} (#${fdi})`}
+                      className={`h-7 rounded text-[11px] font-extrabold border transition ${
+                        active ? activeSoftBg : `bg-slate-50 text-slate-800 border-slate-200 ${hoverBorder}`
+                      }`}
+                    >
+                      {fdi[1]}
+                    </button>
+                  );
+                })}
+              </div>
+              {/* LL 1->8 */}
+              <div className="grid grid-cols-8 gap-0.5 pl-0.5">
+                {FDI_LOWER_LEFT.map((fdi) => {
+                  const active = selectedTeeth.includes(fdi);
+                  return (
+                    <button
+                      key={fdi}
+                      type="button"
+                      onClick={() => onSelectTooth(fdi)}
+                      title={`LL ${fdi[1]} (#${fdi})`}
+                      className={`h-7 rounded text-[11px] font-extrabold border transition ${
+                        active ? activeSoftBg : `bg-slate-50 text-slate-800 border-slate-200 ${hoverBorder}`
+                      }`}
+                    >
+                      {fdi[1]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 px-1">
+              <span>LR (سفلي يمين)</span>
+              <span>LL (سفلي يسار)</span>
+            </div>
+          </div>
+
+          {/* Selected Summary Pill Box */}
+          <div className="bg-white rounded-xl border border-slate-200 p-3 text-xs space-y-1.5">
+            <span className="text-[11px] font-bold text-slate-500 block">
+              {isAr ? 'الأسنان المختارة حالياً (بالربع 1–8):' : 'Currently Selected (Quadrant 1–8):'}
+            </span>
+            {selectedTeeth.length === 0 ? (
+              <span className="text-xs text-slate-400">
+                {isAr ? 'لم يتم تحديد سن بعد — اضغط على الرسم' : 'None selected — tap a tooth'}
+              </span>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {selectedTeeth.map((fdi) => (
+                  <span
+                    key={fdi}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-extrabold border ${activeSoftBg}`}
+                  >
+                    {formatPalmerTooth(fdi, lang)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const CLINICAL_RECORDS_SQL_UPGRADE = `-- ClinicFlow Iraq — Specialty Clinical Dental Records (Endo, Crown/Bridge, Ortho)
 alter table public.patients
   add column if not exists clinical_chart jsonb not null default '{}'::jsonb;`;
@@ -4059,7 +4445,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                       key={ec.id}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold"
                                     >
-                                      🦷 {t('عصب', 'Endo')} #{ec.tooth} ({ec.arch === 'Upper' ? t('علوي', 'U') : t('سفلي', 'L')}) •{' '}
+                                      🦷 {t('عصب', 'Endo')} [{formatPalmerShort(ec.tooth)}] •{' '}
                                       {lang === 'ar' ? stObj?.ar?.split(' (')[0] : stObj?.en}
                                     </span>
                                   );
@@ -4072,7 +4458,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold"
                                     >
                                       👑 {pc.restorationKind === 'bridge' ? t('جسر', 'Bridge') : t('تاج', 'Crown')} [
-                                      {(pc.abutmentTeeth || []).join(', ')}] •{' '}
+                                      {(pc.abutmentTeeth || []).map(formatPalmerShort).join(', ')}] •{' '}
                                       {lang === 'ar' ? crObj?.ar?.split(' (')[0] : crObj?.en}
                                     </span>
                                   );
@@ -5780,8 +6166,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                           <span className="text-xs font-extrabold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200">
-                            🦷 {t(`حالة عصب #${idx + 1} — سن رقم ${ec.tooth}`, `Endo Tooth #${ec.tooth}`)} (
-                            {ec.arch === 'Upper' ? t('الفك العلوي', 'Upper Arch') : t('الفك السفلي', 'Lower Arch')})
+                            🦷 {t(`علاج عصب #${idx + 1} — السن:`, `Endo #${idx + 1} — Tooth:`)}{' '}
+                            {formatPalmerTooth(ec.tooth, lang)}
                           </span>
                           <button
                             type="button"
@@ -5798,11 +6184,28 @@ I would like to activate/renew my clinic subscription via SuperQi:
                           </button>
                         </div>
 
-                        {/* Tooth, Arch, Current Step */}
+                        {/* Top-Down Occlusal View Tooth Selector (Quadrants 1 to 8, 16 Teeth per Arch) */}
+                        <OcclusalQuadrantToothPicker
+                          selectedTeeth={ec.tooth ? [ec.tooth] : []}
+                          accent="rose"
+                          multiSelect={false}
+                          lang={lang}
+                          onSelectTooth={(fdiVal) => {
+                            const autoArch = getToothArchFromFdi(fdiVal);
+                            setClinicalDraft((prev) => ({
+                              ...prev,
+                              endoCases: prev.endoCases.map((x) =>
+                                x.id === ec.id ? { ...x, tooth: fdiVal, arch: autoArch } : x
+                              ),
+                            }));
+                          }}
+                        />
+
+                        {/* Tooth (Quadrant 1-8), Arch, Current Step */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
                             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                              {t('رقم السن (نظام FDI)', 'Tooth Number (FDI)')}
+                              {t('الربع ورقم السن (1 إلى 8)', 'Quadrant & Tooth (1 to 8)')}
                             </label>
                             <select
                               value={ec.tooth}
@@ -5818,24 +6221,24 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               }}
                               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
                             >
-                              <optgroup label={t('الفك العلوي الأيمن (18-11)', 'Upper Right (18-11)')}>
+                              <optgroup label={t('علوي يمين • Upper Right (UR 8–1)', 'Upper Right (UR 8–1)')}>
                                 {FDI_UPPER_RIGHT.map((tn) => (
-                                  <option key={tn} value={tn}>#{tn}</option>
+                                  <option key={tn} value={tn}>UR {tn[1]} (علوي يمين {tn[1]})</option>
                                 ))}
                               </optgroup>
-                              <optgroup label={t('الفك العلوي الأيسر (21-28)', 'Upper Left (21-28)')}>
+                              <optgroup label={t('علوي يسار • Upper Left (UL 1–8)', 'Upper Left (UL 1–8)')}>
                                 {FDI_UPPER_LEFT.map((tn) => (
-                                  <option key={tn} value={tn}>#{tn}</option>
+                                  <option key={tn} value={tn}>UL {tn[1]} (علوي يسار {tn[1]})</option>
                                 ))}
                               </optgroup>
-                              <optgroup label={t('الفك السفلي الأيسر (31-38)', 'Lower Left (31-38)')}>
+                              <optgroup label={t('سفلي يسار • Lower Left (LL 1–8)', 'Lower Left (LL 1–8)')}>
                                 {FDI_LOWER_LEFT.map((tn) => (
-                                  <option key={tn} value={tn}>#{tn}</option>
+                                  <option key={tn} value={tn}>LL {tn[1]} (سفلي يسار {tn[1]})</option>
                                 ))}
                               </optgroup>
-                              <optgroup label={t('الفك السفلي الأيمن (48-41)', 'Lower Right (48-41)')}>
+                              <optgroup label={t('سفلي يمين • Lower Right (LR 8–1)', 'Lower Right (LR 8–1)')}>
                                 {FDI_LOWER_RIGHT.map((tn) => (
-                                  <option key={tn} value={tn}>#{tn}</option>
+                                  <option key={tn} value={tn}>LR {tn[1]} (سفلي يمين {tn[1]})</option>
                                 ))}
                               </optgroup>
                             </select>
@@ -6136,8 +6539,11 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             <span className="text-xs font-extrabold text-indigo-800 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
                               👑 {pc.restorationKind === 'bridge' ? t('جسر (Bridge)', 'Bridge') : t('تاج (Crown)', 'Crown')} #{idx + 1} —{' '}
                               {(pc.abutmentTeeth || []).length > 0
-                                ? t(`الأسنان المحضرة: ${pc.abutmentTeeth.join(' , ')}`, `Prepared Teeth: ${pc.abutmentTeeth.join(', ')}`)
-                                : t('اختر الأسنان المحضرة أدناه', 'Select prepared teeth below')}
+                                ? t(
+                                    `الأسنان المحضرة: ${(pc.abutmentTeeth || []).map(formatPalmerShort).join(' , ')}`,
+                                    `Prepared Teeth: ${(pc.abutmentTeeth || []).map(formatPalmerShort).join(', ')}`
+                                  )
+                                : t('اضغط على الأسنان المحضرة في المخطط أدناه', 'Tap prepared teeth on the arch below')}
                             </span>
                             <button
                               type="button"
@@ -6154,65 +6560,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             </button>
                           </div>
 
-                          {/* Interactive FDI Tooth Selector for Prepared Teeth */}
-                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
-                            <p className="text-[11px] font-bold text-[#0f2942]">
-                              {t(
-                                'اضغط لتحديد الأسنان المراد تحضيرها (Prepared Teeth - FDI):',
-                                'Tap to select teeth to be prepared (FDI Chart):'
-                              )}
-                            </p>
-                            {/* Upper Arch */}
-                            <div className="space-y-1">
-                              <span className="text-[10px] text-slate-500 font-semibold">
-                                {t('الفك العلوي (Upper Arch):', 'Upper Arch:')}
-                              </span>
-                              <div className="flex flex-wrap gap-1" dir="ltr">
-                                {[...FDI_UPPER_RIGHT, ...FDI_UPPER_LEFT].map((tn) => {
-                                  const active = (pc.abutmentTeeth || []).includes(tn);
-                                  return (
-                                    <button
-                                      key={tn}
-                                      type="button"
-                                      onClick={() => togglePreparedTooth(tn)}
-                                      className={`w-8 h-8 rounded-lg text-[11px] font-bold border transition ${
-                                        active
-                                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
-                                          : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400'
-                                      }`}
-                                    >
-                                      {tn}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                            {/* Lower Arch */}
-                            <div className="space-y-1 pt-1">
-                              <span className="text-[10px] text-slate-500 font-semibold">
-                                {t('الفك السفلي (Lower Arch):', 'Lower Arch:')}
-                              </span>
-                              <div className="flex flex-wrap gap-1" dir="ltr">
-                                {[...FDI_LOWER_RIGHT, ...FDI_LOWER_LEFT].map((tn) => {
-                                  const active = (pc.abutmentTeeth || []).includes(tn);
-                                  return (
-                                    <button
-                                      key={tn}
-                                      type="button"
-                                      onClick={() => togglePreparedTooth(tn)}
-                                      className={`w-8 h-8 rounded-lg text-[11px] font-bold border transition ${
-                                        active
-                                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
-                                          : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400'
-                                      }`}
-                                    >
-                                      {tn}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          </div>
+                          {/* Top-Down Occlusal View Multi-Tooth Selector (Quadrants 1 to 8, 16 Teeth per Arch) */}
+                          <OcclusalQuadrantToothPicker
+                            selectedTeeth={pc.abutmentTeeth || []}
+                            ponticTeeth={pc.ponticTeeth || []}
+                            accent="indigo"
+                            multiSelect={true}
+                            lang={lang}
+                            onSelectTooth={togglePreparedTooth}
+                          />
 
                           {/* Restoration Type, Crown Material, Shade, Step */}
                           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
