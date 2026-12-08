@@ -4787,13 +4787,26 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               <div
                                 key={apt.id}
                                 onClick={() => openBookAppointment(apt)}
-                                className="p-2 rounded-xl bg-slate-50 hover:bg-teal-50 border border-slate-200 cursor-pointer text-xs space-y-0.5"
+                                className="p-2 rounded-xl bg-slate-50 hover:bg-teal-50 border border-slate-200 cursor-pointer text-xs space-y-1"
                               >
                                 <p className="font-bold text-teal-700" dir="ltr">
                                   {apt.time}
                                 </p>
                                 <p className="font-semibold text-slate-800 truncate">{pt?.fullName || '—'}</p>
                                 <p className="text-[10px] text-slate-500 truncate">{apt.type}</p>
+                                {pt && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openWhatsAppReminder(pt, apt, 'appointment');
+                                    }}
+                                    className="w-full mt-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold border border-emerald-200"
+                                  >
+                                    <MessageCircle className="w-3 h-3 shrink-0" />
+                                    <span>{t('واتساب', 'WhatsApp')}</span>
+                                  </button>
+                                )}
                               </div>
                             );
                           })
