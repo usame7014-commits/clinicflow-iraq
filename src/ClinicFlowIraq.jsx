@@ -388,6 +388,112 @@ grant execute on function public.get_public_clinic_portal(uuid) to anon, authent
 grant execute on function public.get_public_busy_slots(uuid, text) to anon, authenticated;
 grant execute on function public.book_public_patient_appointment(uuid, text, text, text, text, text, text) to anon, authenticated;`;
 
+// =====================================================================
+// SPECIALTY CLINICAL DENTAL RECORDS (ENDODONTICS, CROWN & BRIDGE, ORTHO)
+// =====================================================================
+const FDI_UPPER_RIGHT = ['18', '17', '16', '15', '14', '13', '12', '11'];
+const FDI_UPPER_LEFT = ['21', '22', '23', '24', '25', '26', '27', '28'];
+const FDI_LOWER_RIGHT = ['48', '47', '46', '45', '44', '43', '42', '41'];
+const FDI_LOWER_LEFT = ['31', '32', '33', '34', '35', '36', '37', '38'];
+const ALL_FDI_TEETH = [...FDI_UPPER_RIGHT, ...FDI_UPPER_LEFT, ...FDI_LOWER_LEFT, ...FDI_LOWER_RIGHT];
+
+const ENDO_STEPS = [
+  { id: 'access_wl', ar: 'فتح الحجرة وتحديد الطول (Access & WL)', en: 'Access & Working Length' },
+  { id: 'instrumentation', ar: 'تحضير وتنظيف القنوات (Cleaning & Shaping)', en: 'Cleaning & Shaping' },
+  { id: 'caoh2_dressing', ar: 'ضماد هيدروكسيد الكالسيوم (Ca(OH)2 Dressing)', en: 'Intracanal Dressing Ca(OH)2' },
+  { id: 'master_cone', ar: 'تجربة القمع الرئيسي (Master Cone Fit)', en: 'Master Cone Trial' },
+  { id: 'obturation', ar: 'حشوة الجذر النهائية (Obturation)', en: 'Obturation Completed' },
+  { id: 'post_core_final', ar: 'دعامة وبناء التاج (Post / Core Build-up)', en: 'Post & Core / Final Restoration' },
+];
+
+const DEFAULT_ENDO_CANALS = [
+  { name: 'MB', lengthMm: '', mafSize: '', refPoint: '' },
+  { name: 'ML', lengthMm: '', mafSize: '', refPoint: '' },
+  { name: 'D', lengthMm: '', mafSize: '', refPoint: '' },
+];
+
+const PROSTHO_CROWN_TYPES = [
+  { id: 'zirconia_ml', ar: 'زركون متعدد الطبقات (Multilayer Zirconia)', en: 'Multilayer Zirconia' },
+  { id: 'zirconia_mono', ar: 'زركون صلب (Monolithic Zirconia)', en: 'Monolithic Zirconia' },
+  { id: 'emax', ar: 'إيماكس خزفي (IPS e.max Press/CAD)', en: 'IPS e.max Ceramic' },
+  { id: 'pfm', ar: 'خزف على معدن (PFM)', en: 'Porcelain Fused to Metal (PFM)' },
+  { id: 'pmma_temp', ar: 'تاج/جسر مؤقت (PMMA Provisional)', en: 'PMMA Temporary' },
+  { id: 'full_metal', ar: 'تاج معدني كامل (Full Metal)', en: 'Full Metal Crown' },
+];
+
+const PROSTHO_STEPS = [
+  { id: 'prep_imp', ar: 'تحضير الأسنان والطبعة (Prep & Impression)', en: 'Tooth Prep & Impression' },
+  { id: 'temp_placed', ar: 'وضع المؤقت وإرسال للمختبر (Temp & Lab)', en: 'Temporary Placed / At Lab' },
+  { id: 'try_in', ar: 'تجربة الهيكل / الزركون (Try-In & Shade)', en: 'Frame / Bisque Try-In' },
+  { id: 'cemented', ar: 'التثبيت النهائي (Final Cementation)', en: 'Final Cementation' },
+];
+
+const ORTHO_STAGES = [
+  { id: 'bonding_leveling', ar: 'المرحلة 1: الرصف والتسوية (Leveling & Aligning)', en: 'Stage 1: Leveling & Aligning' },
+  { id: 'working_archwire', ar: 'المرحلة 2: تصحيح العلاقة السهمية والعمودية (Working Stage)', en: 'Stage 2: Working Archwire Stage' },
+  { id: 'space_closure', ar: 'المرحلة 3: غلق المسافات (Space Closure / Mechanics)', en: 'Stage 3: Space Closure' },
+  { id: 'finishing', ar: 'المرحلة 4: الإنهاء والتفاصيل (Finishing & Detailing)', en: 'Stage 4: Finishing & Detailing' },
+  { id: 'debond_retention', ar: 'المرحلة 5: رفع الجهاز والتثبيت (Debonding & Retention)', en: 'Stage 5: Retention' },
+];
+
+const ORTHO_WIRES = [
+  '0.012 NiTi',
+  '0.014 NiTi',
+  '0.016 NiTi',
+  '0.018 NiTi',
+  '0.016x0.022 NiTi',
+  '0.017x0.025 NiTi',
+  '0.019x0.025 NiTi',
+  '0.016 SS',
+  '0.018 SS',
+  '0.016x0.022 SS',
+  '0.017x0.025 SS',
+  '0.019x0.025 SS',
+  '0.017x0.025 TMA',
+  '0.019x0.025 TMA',
+  'Clear Aligner / Retainer',
+];
+
+function getEmptyClinicalChart() {
+  return {
+    endoCases: [],
+    prosthoCases: [],
+    ortho: {
+      active: false,
+      monthNumber: 1,
+      startDate: '',
+      overallStage: 'bonding_leveling',
+      upperStage: 'bonding_leveling',
+      upperWire: '0.014 NiTi',
+      lowerStage: 'bonding_leveling',
+      lowerWire: '0.014 NiTi',
+      elasticsChainNotes: '',
+      nextVisitPlan: '',
+    },
+  };
+}
+
+function normalizeClinicalChart(raw) {
+  const base = getEmptyClinicalChart();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    endoCases: Array.isArray(raw.endoCases) ? raw.endoCases : [],
+    prosthoCases: Array.isArray(raw.prosthoCases) ? raw.prosthoCases : [],
+    ortho: raw.ortho && typeof raw.ortho === 'object' ? { ...base.ortho, ...raw.ortho } : base.ortho,
+  };
+}
+
+function getToothArchFromFdi(toothStr) {
+  const firstDigit = String(toothStr || '').trim()[0];
+  if (firstDigit === '1' || firstDigit === '2') return 'Upper';
+  if (firstDigit === '3' || firstDigit === '4') return 'Lower';
+  return 'Upper';
+}
+
+const CLINICAL_RECORDS_SQL_UPGRADE = `-- ClinicFlow Iraq — Specialty Clinical Dental Records (Endo, Crown/Bridge, Ortho)
+alter table public.patients
+  add column if not exists clinical_chart jsonb not null default '{}'::jsonb;`;
+
 const SUPABASE_SQL_SCHEMA = `-- ClinicFlow Iraq — Cloud Sync PostgreSQL + RLS Schema (Supabase)
 create extension if not exists "pgcrypto";
 
@@ -425,6 +531,7 @@ create table if not exists public.patients (
   total_amount_iqd numeric(12,0) not null default 0,
   paid_amount_iqd numeric(12,0) not null default 0,
   notes text default '',
+  clinical_chart jsonb not null default '{}'::jsonb,
   registration_date date not null default current_date,
   created_at timestamptz not null default now()
 );
@@ -615,6 +722,7 @@ function mapPatientFromDb(row) {
     totalAmount: Number(row.total_amount_iqd) || 0,
     paidAmount: Number(row.paid_amount_iqd) || 0,
     notes: row.notes || '',
+    clinicalChart: normalizeClinicalChart(row.clinical_chart),
   };
 }
 
@@ -697,6 +805,39 @@ function createDemoDataset() {
         totalAmount: 350000,
         paidAmount: 200000,
         notes: 'حشوة جذر للسن رقم 36 مع تاج زركون',
+        clinicalChart: {
+          endoCases: [
+            {
+              id: 'endo_demo_1',
+              tooth: '36',
+              arch: 'Lower',
+              step: 'master_cone',
+              canals: [
+                { name: 'MB', lengthMm: '20.5', mafSize: 'F2 (25/.06)', refPoint: 'MB Cusp' },
+                { name: 'ML', lengthMm: '20.0', mafSize: 'F2 (25/.06)', refPoint: 'ML Cusp' },
+                { name: 'D', lengthMm: '21.0', mafSize: 'F3 (30/.06)', refPoint: 'DB Cusp' },
+              ],
+              irrigantNotes: 'NaOCl 5.25% + EDTA 17%',
+              updatedAt: today,
+            },
+          ],
+          prosthoCases: [
+            {
+              id: 'pros_demo_1',
+              restorationKind: 'crown',
+              arch: 'Lower',
+              abutmentTeeth: ['36'],
+              ponticTeeth: [],
+              crownType: 'zirconia_ml',
+              shade: 'A2',
+              step: 'prep_imp',
+              labName: '',
+              notes: 'تحضير بعد إكمال حشوة الجذر',
+              updatedAt: today,
+            },
+          ],
+          ortho: getEmptyClinicalChart().ortho,
+        },
       },
       {
         id: 'p_demo_2',
@@ -722,7 +863,23 @@ function createDemoDataset() {
         registrationDate: today,
         totalAmount: 500000,
         paidAmount: 150000,
-        notes: 'تقويم أسنان شفاف - الدفعة الأولى',
+        notes: 'تقويم أسنان ثابت - متابعة شهرية',
+        clinicalChart: {
+          endoCases: [],
+          prosthoCases: [],
+          ortho: {
+            active: true,
+            monthNumber: 5,
+            startDate: today,
+            overallStage: 'working_archwire',
+            upperStage: 'space_closure',
+            upperWire: '0.019x0.025 SS',
+            lowerStage: 'working_archwire',
+            lowerWire: '0.017x0.025 NiTi',
+            elasticsChainNotes: 'Power chain U3-U3 + Class II Elastics 1/4 4.5oz',
+            nextVisitPlan: 'تبديل سلك الفك السفلي إلى 0.019x0.025 SS',
+          },
+        },
       },
     ],
     appointments: [
@@ -1472,6 +1629,9 @@ export default function ClinicFlowIraq() {
   // Modals & drawers
   const [patientModal, setPatientModal] = useState(null);
   const [selectedPatientId, setSelectedPatientId] = useState(null);
+  const [patientDetailTab, setPatientDetailTab] = useState('endo'); // endo | prostho | ortho | payments
+  const [clinicalDraft, setClinicalDraft] = useState(getEmptyClinicalChart());
+  const [clinicalSaving, setClinicalSaving] = useState(false);
   const [paymentAddAmount, setPaymentAddAmount] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState(null);
 
@@ -2381,6 +2541,65 @@ I would like to activate/renew my clinic subscription via SuperQi:
     } finally {
       setSavingBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (!selectedPatientId) return;
+    const pt = patientMap[selectedPatientId];
+    if (pt) {
+      const chart = normalizeClinicalChart(pt.clinicalChart);
+      setClinicalDraft(chart);
+      // Auto-open the active specialty tab if patient already has records
+      if (chart.endoCases.length > 0) setPatientDetailTab('endo');
+      else if (chart.prosthoCases.length > 0) setPatientDetailTab('prostho');
+      else if (chart.ortho?.active) setPatientDetailTab('ortho');
+      else setPatientDetailTab('endo');
+    }
+  }, [selectedPatientId]);
+
+  const handleSaveClinicalChart = async (patient, nextChartOverride = null) => {
+    if (!currentClinic || !patient) return;
+    const chartToSave = normalizeClinicalChart(nextChartOverride || clinicalDraft);
+    setClinicalDraft(chartToSave);
+
+    setStore((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) =>
+        p.id === patient.id ? { ...p, clinicalChart: chartToSave } : p
+      ),
+    }));
+
+    if (supabase && !isDemoMode) {
+      setClinicalSaving(true);
+      try {
+        const { error } = await supabase
+          .from('patients')
+          .update({ clinical_chart: chartToSave })
+          .eq('id', patient.id);
+
+        if (error) {
+          if (String(error.message || '').includes('clinical_chart')) {
+            notify(
+              'يرجى تشغيل سطر SQL الخاص بالسجل السريري في Supabase أولاً (انسخه من زر نسخ SQL بالأسفل)',
+              'Run the 1-line Clinical Records SQL in Supabase first (click Copy Clinical SQL below)',
+              'error'
+            );
+          } else {
+            notify(`خطأ في حفظ الملف السريري: ${error.message}`, `Clinical save error: ${error.message}`, 'error');
+          }
+          return;
+        }
+      } finally {
+        setClinicalSaving(false);
+      }
+    }
+
+    await logActivity(
+      currentClinic.id,
+      `تحديث السجل السريري التخصصي للمريض: ${patient.fullName}`,
+      `Updated specialty clinical chart for: ${patient.fullName}`
+    );
+    notify('تم حفظ السجل السريري (عصب / تركيبات / تقويم) سحابياً!', 'Specialty clinical chart saved & synced!');
   };
 
   const handleRecordInstallment = async (patient) => {
@@ -3824,6 +4043,51 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             </span>
                           </div>
 
+                          {/* Quick Specialty Clinical Summary Badges on Patient Card */}
+                          {(() => {
+                            const cc = normalizeClinicalChart(pt.clinicalChart);
+                            const hasEndo = cc.endoCases.length > 0;
+                            const hasProstho = cc.prosthoCases.length > 0;
+                            const hasOrtho = cc.ortho?.active;
+                            if (!hasEndo && !hasProstho && !hasOrtho) return null;
+                            return (
+                              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                                {cc.endoCases.map((ec) => {
+                                  const stObj = ENDO_STEPS.find((s) => s.id === ec.step);
+                                  return (
+                                    <span
+                                      key={ec.id}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold"
+                                    >
+                                      🦷 {t('عصب', 'Endo')} #{ec.tooth} ({ec.arch === 'Upper' ? t('علوي', 'U') : t('سفلي', 'L')}) •{' '}
+                                      {lang === 'ar' ? stObj?.ar?.split(' (')[0] : stObj?.en}
+                                    </span>
+                                  );
+                                })}
+                                {cc.prosthoCases.map((pc) => {
+                                  const crObj = PROSTHO_CROWN_TYPES.find((c) => c.id === pc.crownType);
+                                  return (
+                                    <span
+                                      key={pc.id}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold"
+                                    >
+                                      👑 {pc.restorationKind === 'bridge' ? t('جسر', 'Bridge') : t('تاج', 'Crown')} [
+                                      {(pc.abutmentTeeth || []).join(', ')}] •{' '}
+                                      {lang === 'ar' ? crObj?.ar?.split(' (')[0] : crObj?.en}
+                                    </span>
+                                  );
+                                })}
+                                {hasOrtho && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-bold">
+                                    ✨ {t(`تقويم شهر ${cc.ortho.monthNumber}`, `Ortho M${cc.ortho.monthNumber}`)} • U:{' '}
+                                    <span dir="ltr">{cc.ortho.upperWire}</span> | L:{' '}
+                                    <span dir="ltr">{cc.ortho.lowerWire}</span>
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {pt.notes && (
                             <p className="mt-2.5 text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
                               {pt.notes}
@@ -3853,7 +4117,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               onClick={() => setSelectedPatientId(pt.id)}
                               className="px-3 py-1.5 rounded-lg bg-teal-50 text-teal-700 hover:bg-teal-100 text-xs font-bold"
                             >
-                              {t('تسجيل دفعة / ملف', 'Payments & File')}
+                              {t('الملف السريري والدفعات', 'Clinical Chart & IQD')}
                             </button>
                             <button
                               onClick={() => openBookAppointment({ patientId: pt.id })}
@@ -5386,85 +5650,1140 @@ I would like to activate/renew my clinic subscription via SuperQi:
         </div>
       )}
 
-      {/* MODAL: PATIENT DETAIL & INSTALLMENT PAYMENT */}
+      {/* MODAL: SPECIALTY CLINICAL DENTAL CHART (ENDO / CROWN & BRIDGE / ORTHO) + IQD PAYMENTS */}
       {selectedPatient && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 my-8">
-            <div className="flex items-start justify-between">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-4xl w-full p-4 sm:p-6 shadow-2xl space-y-4 my-4 max-h-[94vh] flex flex-col">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
               <div>
-                <h3 className="font-bold text-lg text-[#0f2942]">{selectedPatient.fullName}</h3>
-                <p className="text-xs text-slate-500" dir="ltr">
-                  {selectedPatient.phone}
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-lg text-[#0f2942]">{selectedPatient.fullName}</h3>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono" dir="ltr">
+                    {selectedPatient.phone}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {t(
+                    'السجل السريري التخصصي (حشوات الجذور • التيجان والجسور • تقويم الأسنان • الدفعات)',
+                    'Specialty Clinical Record (Endodontics • Crown & Bridge • Orthodontics • IQD Payments)'
+                  )}
                 </p>
               </div>
-              <button onClick={() => setSelectedPatientId(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => setSelectedPatientId(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {(() => {
-              const meta = getPaymentMeta(selectedPatient);
-              return (
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block">{t('المبلغ الكلي', 'Total')}</span>
-                      <span className="font-bold text-slate-800">{formatIQD(meta.total, lang)}</span>
-                    </div>
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block">{t('المدفوع', 'Paid')}</span>
-                      <span className="font-bold text-emerald-700">{formatIQD(meta.paid, lang)}</span>
-                    </div>
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block">{t('المتبقي', 'Remaining')}</span>
-                      <span className="font-bold text-amber-700">{formatIQD(meta.remaining, lang)}</span>
-                    </div>
-                  </div>
+            {/* 4-Tab Specialty Switcher */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-100 p-1.5 rounded-2xl shrink-0">
+              {[
+                {
+                  id: 'endo',
+                  ar: `علاج العصب (${clinicalDraft.endoCases.length})`,
+                  en: `Endodontics (${clinicalDraft.endoCases.length})`,
+                },
+                {
+                  id: 'prostho',
+                  ar: `التيجان والجسور (${clinicalDraft.prosthoCases.length})`,
+                  en: `Crown & Bridge (${clinicalDraft.prosthoCases.length})`,
+                },
+                {
+                  id: 'ortho',
+                  ar: clinicalDraft.ortho?.active
+                    ? `التقويم (شهر ${clinicalDraft.ortho.monthNumber})`
+                    : 'تقويم الأسنان',
+                  en: clinicalDraft.ortho?.active
+                    ? `Ortho (M${clinicalDraft.ortho.monthNumber})`
+                    : 'Orthodontics',
+                },
+                {
+                  id: 'payments',
+                  ar: 'الدفعات والملاحظات',
+                  en: 'IQD & Notes',
+                },
+              ].map((tb) => (
+                <button
+                  key={tb.id}
+                  type="button"
+                  onClick={() => setPatientDetailTab(tb.id)}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition ${
+                    patientDetailTab === tb.id
+                      ? 'bg-[#0f2942] text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-white/70'
+                  }`}
+                >
+                  {lang === 'ar' ? tb.ar : tb.en}
+                </button>
+              ))}
+            </div>
 
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      dir="ltr"
-                      placeholder={t('مبلغ الدفعة الجديدة (مثال: 50000)', 'New payment IQD (e.g. 50000)')}
-                      value={paymentAddAmount}
-                      onChange={(e) => setPaymentAddAmount(e.target.value)}
-                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
-                    />
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+              {/* ========================================================= */}
+              {/* TAB 1: ENDODONTICS (TOOTH, ARCH, STEP, CANAL LENGTHS mm)  */}
+              {/* ========================================================= */}
+              {patientDetailTab === 'endo' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50/70 border border-rose-200 p-3.5 rounded-2xl">
+                    <div>
+                      <h4 className="font-bold text-sm text-rose-950">
+                        {t('سجل علاج العصب وحشوات الجذور (Endodontics)', 'Endodontic Root Canal Tracking')}
+                      </h4>
+                      <p className="text-[11px] text-rose-800">
+                        {t(
+                          'حدد الفك ورقم السن (FDI)، المرحلة الحالية، وأطوال القنوات بالمليمتر (Working Length mm) وحجم الفايل.',
+                          'Select arch, FDI tooth number, current treatment step, and individual canal working lengths (mm).'
+                        )}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleRecordInstallment(selectedPatient)}
-                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                      onClick={() => {
+                        const newCase = {
+                          id: 'endo_' + Date.now(),
+                          tooth: '36',
+                          arch: 'Lower',
+                          step: 'access_wl',
+                          canals: DEFAULT_ENDO_CANALS.map((c) => ({ ...c })),
+                          irrigantNotes: '',
+                          updatedAt: todayStr,
+                        };
+                        setClinicalDraft((prev) => ({
+                          ...prev,
+                          endoCases: [newCase, ...prev.endoCases],
+                        }));
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0"
                     >
-                      {t('+ تسجيل دفعة', '+ Add Payment')}
+                      <Plus className="w-4 h-4" />
+                      <span>{t('+ إضافة سن لعلاج العصب', '+ Add Endo Tooth')}</span>
                     </button>
                   </div>
+
+                  {clinicalDraft.endoCases.length === 0 ? (
+                    <div className="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+                      {t(
+                        'لا توجد أسنان مسجلة لعلاج العصب لهذا المريض بعد — اضغط (+ إضافة سن لعلاج العصب) بالأعلى.',
+                        'No endodontic teeth recorded yet — click "+ Add Endo Tooth" above.'
+                      )}
+                    </div>
+                  ) : (
+                    clinicalDraft.endoCases.map((ec, idx) => (
+                      <div
+                        key={ec.id}
+                        className="p-4 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                          <span className="text-xs font-extrabold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200">
+                            🦷 {t(`حالة عصب #${idx + 1} — سن رقم ${ec.tooth}`, `Endo Tooth #${ec.tooth}`)} (
+                            {ec.arch === 'Upper' ? t('الفك العلوي', 'Upper Arch') : t('الفك السفلي', 'Lower Arch')})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                endoCases: prev.endoCases.filter((x) => x.id !== ec.id),
+                              }))
+                            }
+                            className="text-xs text-rose-600 hover:underline flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t('حذف السن', 'Remove')}</span>
+                          </button>
+                        </div>
+
+                        {/* Tooth, Arch, Current Step */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('رقم السن (نظام FDI)', 'Tooth Number (FDI)')}
+                            </label>
+                            <select
+                              value={ec.tooth}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const autoArch = getToothArchFromFdi(val);
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  endoCases: prev.endoCases.map((x) =>
+                                    x.id === ec.id ? { ...x, tooth: val, arch: autoArch } : x
+                                  ),
+                                }));
+                              }}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                            >
+                              <optgroup label={t('الفك العلوي الأيمن (18-11)', 'Upper Right (18-11)')}>
+                                {FDI_UPPER_RIGHT.map((tn) => (
+                                  <option key={tn} value={tn}>#{tn}</option>
+                                ))}
+                              </optgroup>
+                              <optgroup label={t('الفك العلوي الأيسر (21-28)', 'Upper Left (21-28)')}>
+                                {FDI_UPPER_LEFT.map((tn) => (
+                                  <option key={tn} value={tn}>#{tn}</option>
+                                ))}
+                              </optgroup>
+                              <optgroup label={t('الفك السفلي الأيسر (31-38)', 'Lower Left (31-38)')}>
+                                {FDI_LOWER_LEFT.map((tn) => (
+                                  <option key={tn} value={tn}>#{tn}</option>
+                                ))}
+                              </optgroup>
+                              <optgroup label={t('الفك السفلي الأيمن (48-41)', 'Lower Right (48-41)')}>
+                                {FDI_LOWER_RIGHT.map((tn) => (
+                                  <option key={tn} value={tn}>#{tn}</option>
+                                ))}
+                              </optgroup>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('الفك (Arch)', 'Dental Arch')}
+                            </label>
+                            <select
+                              value={ec.arch}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  endoCases: prev.endoCases.map((x) =>
+                                    x.id === ec.id ? { ...x, arch: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                            >
+                              <option value="Upper">{t('الفك العلوي (Maxillary / Upper)', 'Upper Arch (Maxillary)')}</option>
+                              <option value="Lower">{t('الفك السفلي (Mandibular / Lower)', 'Lower Arch (Mandibular)')}</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('الخطوة / الجلسة الحالية', 'Current Endo Step')}
+                            </label>
+                            <select
+                              value={ec.step}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  endoCases: prev.endoCases.map((x) =>
+                                    x.id === ec.id ? { ...x, step: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs font-bold bg-rose-50/40 text-rose-950"
+                            >
+                              {ENDO_STEPS.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {lang === 'ar' ? st.ar : st.en}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Root Canal Working Lengths Table */}
+                        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-[#0f2942]">
+                              {t('أطوال القنوات الجذرية (Root Canal Working Lengths - mm):', 'Root Canal Working Lengths (mm):')}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {['MB', 'MB2', 'ML', 'DB', 'DL', 'D', 'P', 'B', 'L', 'Single'].map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() =>
+                                    setClinicalDraft((prev) => ({
+                                      ...prev,
+                                      endoCases: prev.endoCases.map((x) =>
+                                        x.id === ec.id
+                                          ? {
+                                              ...x,
+                                              canals: [
+                                                ...(x.canals || []),
+                                                { name: preset, lengthMm: '', mafSize: '', refPoint: '' },
+                                              ],
+                                            }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="px-2 py-0.5 rounded-md bg-white hover:bg-teal-50 border border-slate-300 text-[10px] font-bold text-slate-700"
+                                >
+                                  +{preset}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            {(ec.canals || []).map((cn, cIdx) => (
+                              <div key={cIdx} className="grid grid-cols-12 gap-2 items-center">
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  placeholder={t('القناة (MB)', 'Canal (MB)')}
+                                  value={cn.name}
+                                  onChange={(e) =>
+                                    setClinicalDraft((prev) => ({
+                                      ...prev,
+                                      endoCases: prev.endoCases.map((x) =>
+                                        x.id === ec.id
+                                          ? {
+                                              ...x,
+                                              canals: x.canals.map((c, i) =>
+                                                i === cIdx ? { ...c, name: e.target.value } : c
+                                              ),
+                                            }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  placeholder={t('الطول mm (21.5)', 'WL mm (21.5)')}
+                                  value={cn.lengthMm}
+                                  onChange={(e) =>
+                                    setClinicalDraft((prev) => ({
+                                      ...prev,
+                                      endoCases: prev.endoCases.map((x) =>
+                                        x.id === ec.id
+                                          ? {
+                                              ...x,
+                                              canals: x.canals.map((c, i) =>
+                                                i === cIdx ? { ...c, lengthMm: e.target.value } : c
+                                              ),
+                                            }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  placeholder={t('الفايل/القمع (F2 / 25.06)', 'MAF / Cone (F2)')}
+                                  value={cn.mafSize || ''}
+                                  onChange={(e) =>
+                                    setClinicalDraft((prev) => ({
+                                      ...prev,
+                                      endoCases: prev.endoCases.map((x) =>
+                                        x.id === ec.id
+                                          ? {
+                                              ...x,
+                                              canals: x.canals.map((c, i) =>
+                                                i === cIdx ? { ...c, mafSize: e.target.value } : c
+                                              ),
+                                            }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                                />
+                                <div className="col-span-3 flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    placeholder={t('نقطة المرجع (Cusp)', 'Ref Point')}
+                                    value={cn.refPoint || ''}
+                                    onChange={(e) =>
+                                      setClinicalDraft((prev) => ({
+                                        ...prev,
+                                        endoCases: prev.endoCases.map((x) =>
+                                          x.id === ec.id
+                                            ? {
+                                                ...x,
+                                                canals: x.canals.map((c, i) =>
+                                                  i === cIdx ? { ...c, refPoint: e.target.value } : c
+                                                ),
+                                              }
+                                            : x
+                                        ),
+                                      }))
+                                    }
+                                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setClinicalDraft((prev) => ({
+                                        ...prev,
+                                        endoCases: prev.endoCases.map((x) =>
+                                          x.id === ec.id
+                                            ? { ...x, canals: x.canals.filter((_, i) => i !== cIdx) }
+                                            : x
+                                        ),
+                                      }))
+                                    }
+                                    className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <input
+                            type="text"
+                            placeholder={t(
+                              'ملاحظات العصب / الإرواء / السيلر (مثال: NaOCl 5.25% + Bioceramic Sealer)...',
+                              'Endo notes / Irrigation / Sealer (e.g. NaOCl 5.25% + Bioceramic Sealer)...'
+                            )}
+                            value={ec.irrigantNotes || ''}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                endoCases: prev.endoCases.map((x) =>
+                                  x.id === ec.id ? { ...x, irrigantNotes: e.target.value } : x
+                                ),
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                          />
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
-              );
-            })()}
+              )}
 
-            {selectedPatient.notes && (
-              <div className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <p className="font-bold mb-1">{t('ملاحظات العلاج:', 'Clinical Notes:')}</p>
-                <p>{selectedPatient.notes}</p>
+              {/* ========================================================= */}
+              {/* TAB 2: CROWN & BRIDGE (PREPARED TEETH, TYPE, SHADE, STEP) */}
+              {/* ========================================================= */}
+              {patientDetailTab === 'prostho' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 border border-indigo-200 p-3.5 rounded-2xl">
+                    <div>
+                      <h4 className="font-bold text-sm text-indigo-950">
+                        {t('سجل التيجان والجسور والتركيبات الثابتة (Crown & Bridge)', 'Crown & Bridge Prosthodontics')}
+                      </h4>
+                      <p className="text-[11px] text-indigo-800">
+                        {t(
+                          'اضغط على أرقام الأسنان المراد تحضيرها (Prepared Abutments)، اختر نوع التاج/المادة، اللون (Shade)، والمرحلة الحالية.',
+                          'Click the prepared teeth numbers on the FDI chart, select crown material, shade, and lab/cementation stage.'
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newPros = {
+                          id: 'pros_' + Date.now(),
+                          restorationKind: 'crown', // crown | bridge | veneer
+                          arch: 'Upper',
+                          abutmentTeeth: [],
+                          ponticTeeth: [],
+                          crownType: 'zirconia_ml',
+                          shade: 'A2',
+                          step: 'prep_imp',
+                          notes: '',
+                          updatedAt: todayStr,
+                        };
+                        setClinicalDraft((prev) => ({
+                          ...prev,
+                          prosthoCases: [newPros, ...prev.prosthoCases],
+                        }));
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{t('+ إضافة خطة تاج / جسر', '+ Add Crown / Bridge')}</span>
+                    </button>
+                  </div>
+
+                  {clinicalDraft.prosthoCases.length === 0 ? (
+                    <div className="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+                      {t(
+                        'لا توجد تيجان أو جسور مسجلة لهذا المريض بعد — اضغط (+ إضافة خطة تاج / جسر) بالأعلى.',
+                        'No crown or bridge cases recorded yet — click "+ Add Crown / Bridge" above.'
+                      )}
+                    </div>
+                  ) : (
+                    clinicalDraft.prosthoCases.map((pc, idx) => {
+                      const togglePreparedTooth = (tNum) => {
+                        const exists = (pc.abutmentTeeth || []).includes(tNum);
+                        const nextTeeth = exists
+                          ? pc.abutmentTeeth.filter((x) => x !== tNum)
+                          : [...(pc.abutmentTeeth || []), tNum];
+                        const autoArch = nextTeeth.length > 0 ? getToothArchFromFdi(nextTeeth[0]) : pc.arch;
+                        setClinicalDraft((prev) => ({
+                          ...prev,
+                          prosthoCases: prev.prosthoCases.map((x) =>
+                            x.id === pc.id ? { ...x, abutmentTeeth: nextTeeth, arch: autoArch } : x
+                          ),
+                        }));
+                      };
+
+                      return (
+                        <div
+                          key={pc.id}
+                          className="p-4 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                            <span className="text-xs font-extrabold text-indigo-800 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
+                              👑 {pc.restorationKind === 'bridge' ? t('جسر (Bridge)', 'Bridge') : t('تاج (Crown)', 'Crown')} #{idx + 1} —{' '}
+                              {(pc.abutmentTeeth || []).length > 0
+                                ? t(`الأسنان المحضرة: ${pc.abutmentTeeth.join(' , ')}`, `Prepared Teeth: ${pc.abutmentTeeth.join(', ')}`)
+                                : t('اختر الأسنان المحضرة أدناه', 'Select prepared teeth below')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  prosthoCases: prev.prosthoCases.filter((x) => x.id !== pc.id),
+                                }))
+                              }
+                              className="text-xs text-rose-600 hover:underline flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t('حذف', 'Remove')}</span>
+                            </button>
+                          </div>
+
+                          {/* Interactive FDI Tooth Selector for Prepared Teeth */}
+                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                            <p className="text-[11px] font-bold text-[#0f2942]">
+                              {t(
+                                'اضغط لتحديد الأسنان المراد تحضيرها (Prepared Teeth - FDI):',
+                                'Tap to select teeth to be prepared (FDI Chart):'
+                              )}
+                            </p>
+                            {/* Upper Arch */}
+                            <div className="space-y-1">
+                              <span className="text-[10px] text-slate-500 font-semibold">
+                                {t('الفك العلوي (Upper Arch):', 'Upper Arch:')}
+                              </span>
+                              <div className="flex flex-wrap gap-1" dir="ltr">
+                                {[...FDI_UPPER_RIGHT, ...FDI_UPPER_LEFT].map((tn) => {
+                                  const active = (pc.abutmentTeeth || []).includes(tn);
+                                  return (
+                                    <button
+                                      key={tn}
+                                      type="button"
+                                      onClick={() => togglePreparedTooth(tn)}
+                                      className={`w-8 h-8 rounded-lg text-[11px] font-bold border transition ${
+                                        active
+                                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                                          : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400'
+                                      }`}
+                                    >
+                                      {tn}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            {/* Lower Arch */}
+                            <div className="space-y-1 pt-1">
+                              <span className="text-[10px] text-slate-500 font-semibold">
+                                {t('الفك السفلي (Lower Arch):', 'Lower Arch:')}
+                              </span>
+                              <div className="flex flex-wrap gap-1" dir="ltr">
+                                {[...FDI_LOWER_RIGHT, ...FDI_LOWER_LEFT].map((tn) => {
+                                  const active = (pc.abutmentTeeth || []).includes(tn);
+                                  return (
+                                    <button
+                                      key={tn}
+                                      type="button"
+                                      onClick={() => togglePreparedTooth(tn)}
+                                      className={`w-8 h-8 rounded-lg text-[11px] font-bold border transition ${
+                                        active
+                                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                                          : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400'
+                                      }`}
+                                    >
+                                      {tn}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Restoration Type, Crown Material, Shade, Step */}
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                {t('نوع التعويض', 'Restoration')}
+                              </label>
+                              <select
+                                value={pc.restorationKind}
+                                onChange={(e) =>
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    prosthoCases: prev.prosthoCases.map((x) =>
+                                      x.id === pc.id ? { ...x, restorationKind: e.target.value } : x
+                                    ),
+                                  }))
+                                }
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                              >
+                                <option value="crown">{t('تاج مفرد / تيجان (Crown)', 'Single / Multiple Crowns')}</option>
+                                <option value="bridge">{t('جسر ثابت (Fixed Bridge)', 'Fixed Bridge')}</option>
+                                <option value="veneer">{t('فينير تجميلي (Veneers)', 'Ceramic Veneers')}</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                {t('نوع ومادة التاج (Crown Type)', 'Crown Material Used')}
+                              </label>
+                              <select
+                                value={pc.crownType}
+                                onChange={(e) =>
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    prosthoCases: prev.prosthoCases.map((x) =>
+                                      x.id === pc.id ? { ...x, crownType: e.target.value } : x
+                                    ),
+                                  }))
+                                }
+                                className="w-full px-3 py-2 rounded-xl border border-indigo-300 text-xs font-bold bg-indigo-50/40 text-indigo-950"
+                              >
+                                {PROSTHO_CROWN_TYPES.map((ct) => (
+                                  <option key={ct.id} value={ct.id}>
+                                    {lang === 'ar' ? ct.ar : ct.en}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                {t('اللون (Shade)', 'Tooth Shade')}
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                placeholder="A1 / A2 / BL2"
+                                value={pc.shade || ''}
+                                onChange={(e) =>
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    prosthoCases: prev.prosthoCases.map((x) =>
+                                      x.id === pc.id ? { ...x, shade: e.target.value } : x
+                                    ),
+                                  }))
+                                }
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                {t('المرحلة الحالية', 'Current Step')}
+                              </label>
+                              <select
+                                value={pc.step}
+                                onChange={(e) =>
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    prosthoCases: prev.prosthoCases.map((x) =>
+                                      x.id === pc.id ? { ...x, step: e.target.value } : x
+                                    ),
+                                  }))
+                                }
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                              >
+                                {PROSTHO_STEPS.map((ps) => (
+                                  <option key={ps.id} value={ps.id}>
+                                    {lang === 'ar' ? ps.ar : ps.en}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <input
+                              type="text"
+                              placeholder={t(
+                                'الأسنان المفقودة التعويضية للجسر (Pontics مثال: 35, 36) اختياري...',
+                                'Missing Pontic teeth for Bridge (e.g. 35, 36) optional...'
+                              )}
+                              value={(pc.ponticTeeth || []).join(', ')}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  prosthoCases: prev.prosthoCases.map((x) =>
+                                    x.id === pc.id
+                                      ? {
+                                          ...x,
+                                          ponticTeeth: e.target.value
+                                            .split(',')
+                                            .map((s) => s.trim())
+                                            .filter(Boolean),
+                                        }
+                                      : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                            />
+                            <input
+                              type="text"
+                              placeholder={t(
+                                'اسم المختبر / نوع الإسمنت / ملاحظات التحضير...',
+                                'Dental lab name / Cement type / Prep notes...'
+                              )}
+                              value={pc.notes || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  prosthoCases: prev.prosthoCases.map((x) =>
+                                    x.id === pc.id ? { ...x, notes: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================= */}
+              {/* TAB 3: ORTHODONTICS (MONTH #, UPPER & LOWER WIRE + STAGE) */}
+              {/* ========================================================= */}
+              {patientDetailTab === 'ortho' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50/80 border border-teal-200 p-3.5 rounded-2xl">
+                    <div>
+                      <h4 className="font-bold text-sm text-teal-950">
+                        {t('سجل متابعة تقويم الأسنان الشهري (Orthodontics Progress)', 'Orthodontic Monthly Progress & Archwires')}
+                      </h4>
+                      <p className="text-[11px] text-teal-800">
+                        {t(
+                          'تتبع رقم الشهر الحالي في العلاج، المرحلة، ونوع وحجم السلك (Wire) لكل فك (العلوي والسفلي) بشكل منفصل.',
+                          'Track active treatment month, overall stage, and individual Upper & Lower archwires and stages.'
+                        )}
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-teal-300 text-xs font-bold text-teal-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(clinicalDraft.ortho?.active)}
+                        onChange={(e) =>
+                          setClinicalDraft((prev) => ({
+                            ...prev,
+                            ortho: { ...prev.ortho, active: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 accent-teal-600"
+                      />
+                      <span>{t('تفعيل ملف تقويم لهذا المريض', 'Active Ortho Patient')}</span>
+                    </label>
+                  </div>
+
+                  {!clinicalDraft.ortho?.active ? (
+                    <div className="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+                      {t(
+                        'فعّل خيار (تفعيل ملف تقويم لهذا المريض) بالأعلى لتسجيل الشهر الحالي والأسلاك ومراحل الفكين.',
+                        'Check "Active Ortho Patient" above to track monthly visits, archwires, and Upper/Lower stages.'
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {/* Current Month & Overall Stage */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            {t('الشهر الحالي من التقويم (Month #)', 'Current Treatment Month')}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: {
+                                    ...prev.ortho,
+                                    monthNumber: Math.max(1, (Number(prev.ortho.monthNumber) || 1) - 1),
+                                  },
+                                }))
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-sm"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={clinicalDraft.ortho.monthNumber || 1}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: { ...prev.ortho, monthNumber: Math.max(1, Number(e.target.value) || 1) },
+                                }))
+                              }
+                              className="w-full text-center px-2 py-1.5 rounded-xl border border-teal-400 text-sm font-extrabold text-teal-900 bg-teal-50/40"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: {
+                                    ...prev.ortho,
+                                    monthNumber: (Number(prev.ortho.monthNumber) || 1) + 1,
+                                  },
+                                }))
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold text-sm"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            {t('تاريخ بدء التقويم (اختياري)', 'Bonding / Start Date')}
+                          </label>
+                          <input
+                            type="date"
+                            value={clinicalDraft.ortho.startDate || ''}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                ortho: { ...prev.ortho, startDate: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            {t('المرحلة العامة للعلاج', 'Overall Ortho Stage')}
+                          </label>
+                          <select
+                            value={clinicalDraft.ortho.overallStage || 'bonding_leveling'}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                ortho: { ...prev.ortho, overallStage: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                          >
+                            {ORTHO_STAGES.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {lang === 'ar' ? st.ar : st.en}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Separate Upper Arch & Lower Arch Cards (Stage + Wire Used) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {/* UPPER ARCH */}
+                        <div className="p-4 rounded-2xl border-2 border-teal-500/40 bg-teal-50/20 space-y-3">
+                          <span className="inline-block text-xs font-extrabold text-teal-900 bg-teal-100 px-3 py-1 rounded-lg">
+                            ⬆️ {t('الفك العلوي (Upper Arch / Maxilla)', 'Upper Arch (Maxilla)')}
+                          </span>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('مرحلة الفك العلوي الحالية', 'Upper Arch Stage')}
+                            </label>
+                            <select
+                              value={clinicalDraft.ortho.upperStage || 'bonding_leveling'}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: { ...prev.ortho, upperStage: e.target.value },
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                            >
+                              {ORTHO_STAGES.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {lang === 'ar' ? st.ar : st.en}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('السلك المستخدم للعلوي (Upper Wire)', 'Upper Archwire Used')}
+                            </label>
+                            <select
+                              value={
+                                ORTHO_WIRES.includes(clinicalDraft.ortho.upperWire)
+                                  ? clinicalDraft.ortho.upperWire
+                                  : '__custom__'
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== '__custom__') {
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    ortho: { ...prev.ortho, upperWire: e.target.value },
+                                  }));
+                                }
+                              }}
+                              dir="ltr"
+                              className="w-full px-3 py-2 rounded-xl border border-teal-400 text-xs font-bold bg-white mb-1.5"
+                            >
+                              {ORTHO_WIRES.map((w) => (
+                                <option key={w} value={w}>{w}</option>
+                              ))}
+                              <option value="__custom__">Custom Wire...</option>
+                            </select>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              placeholder={t('أو اكتب قياس السلك العلوي يدوياً...', 'Or type custom Upper wire...')}
+                              value={clinicalDraft.ortho.upperWire || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: { ...prev.ortho, upperWire: e.target.value },
+                                }))
+                              }
+                              className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-mono bg-white"
+                            />
+                          </div>
+                        </div>
+
+                        {/* LOWER ARCH */}
+                        <div className="p-4 rounded-2xl border-2 border-sky-500/40 bg-sky-50/20 space-y-3">
+                          <span className="inline-block text-xs font-extrabold text-sky-900 bg-sky-100 px-3 py-1 rounded-lg">
+                            ⬇️ {t('الفك السفلي (Lower Arch / Mandible)', 'Lower Arch (Mandible)')}
+                          </span>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('مرحلة الفك السفلي الحالية', 'Lower Arch Stage')}
+                            </label>
+                            <select
+                              value={clinicalDraft.ortho.lowerStage || 'bonding_leveling'}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: { ...prev.ortho, lowerStage: e.target.value },
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                            >
+                              {ORTHO_STAGES.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {lang === 'ar' ? st.ar : st.en}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('السلك المستخدم للسفلي (Lower Wire)', 'Lower Archwire Used')}
+                            </label>
+                            <select
+                              value={
+                                ORTHO_WIRES.includes(clinicalDraft.ortho.lowerWire)
+                                  ? clinicalDraft.ortho.lowerWire
+                                  : '__custom__'
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== '__custom__') {
+                                  setClinicalDraft((prev) => ({
+                                    ...prev,
+                                    ortho: { ...prev.ortho, lowerWire: e.target.value },
+                                  }));
+                                }
+                              }}
+                              dir="ltr"
+                              className="w-full px-3 py-2 rounded-xl border border-sky-400 text-xs font-bold bg-white mb-1.5"
+                            >
+                              {ORTHO_WIRES.map((w) => (
+                                <option key={w} value={w}>{w}</option>
+                              ))}
+                              <option value="__custom__">Custom Wire...</option>
+                            </select>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              placeholder={t('أو اكتب قياس السلك السفلي يدوياً...', 'Or type custom Lower wire...')}
+                              value={clinicalDraft.ortho.lowerWire || ''}
+                              onChange={(e) =>
+                                setClinicalDraft((prev) => ({
+                                  ...prev,
+                                  ortho: { ...prev.ortho, lowerWire: e.target.value },
+                                }))
+                              }
+                              className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-mono bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Elastics / Power Chain / Next Visit Plan */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            {t('المطاطات / الباور تشين / IPR (Elastics & Mechanics)', 'Elastics / Power Chain / Coil / IPR')}
+                          </label>
+                          <input
+                            type="text"
+                            placeholder={t(
+                              'مثال: Power Chain U3-3 + Class II Elastics...',
+                              'e.g. Power Chain U3-3 + Class II Elastics...'
+                            )}
+                            value={clinicalDraft.ortho.elasticsChainNotes || ''}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                ortho: { ...prev.ortho, elasticsChainNotes: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            {t('خطة الجلسة القادمة', 'Next Visit Plan')}
+                          </label>
+                          <input
+                            type="text"
+                            placeholder={t(
+                              'مثال: الترقية إلى سلك 19x25 SS وأخذ أشعة...',
+                              'e.g. Upgrade to 19x25 SS & check space closure...'
+                            )}
+                            value={clinicalDraft.ortho.nextVisitPlan || ''}
+                            onChange={(e) =>
+                              setClinicalDraft((prev) => ({
+                                ...prev,
+                                ortho: { ...prev.ortho, nextVisitPlan: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================= */}
+              {/* TAB 4: IQD INSTALLMENT PAYMENTS & GENERAL NOTES           */}
+              {/* ========================================================= */}
+              {patientDetailTab === 'payments' && (
+                <div className="space-y-4">
+                  {(() => {
+                    const meta = getPaymentMeta(selectedPatient);
+                    return (
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] text-slate-500 block">{t('المبلغ الكلي', 'Total')}</span>
+                            <span className="font-bold text-slate-800">{formatIQD(meta.total, lang)}</span>
+                          </div>
+                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] text-slate-500 block">{t('المدفوع', 'Paid')}</span>
+                            <span className="font-bold text-emerald-700">{formatIQD(meta.paid, lang)}</span>
+                          </div>
+                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] text-slate-500 block">{t('المتبقي', 'Remaining')}</span>
+                            <span className="font-bold text-amber-700">{formatIQD(meta.remaining, lang)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            placeholder={t('مبلغ الدفعة الجديدة (مثال: 50000)', 'New payment IQD (e.g. 50000)')}
+                            value={paymentAddAmount}
+                            onChange={(e) => setPaymentAddAmount(e.target.value)}
+                            className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRecordInstallment(selectedPatient)}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                          >
+                            {t('+ تسجيل دفعة', '+ Add Payment')}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {selectedPatient.notes && (
+                    <div className="text-xs text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                      <p className="font-bold mb-1">{t('الملاحظات الطبية العامة:', 'General Clinical Notes:')}</p>
+                      <p>{selectedPatient.notes}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Footer Actions: Save Specialty Chart + WhatsApp Balance + Copy SQL */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openWhatsAppReminder(selectedPatient, null, 'payment')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t('كشف الحساب عبر واتساب', 'WhatsApp Balance')}</span>
+                </button>
+
+                {isOwnerAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(CLINICAL_RECORDS_SQL_UPGRADE);
+                      notify('تم نسخ سطر SQL السجل السريري!', 'Copied Clinical Records SQL!');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                  >
+                    <Database className="w-3.5 h-3.5 text-teal-600" />
+                    <span>{t('نسخ SQL السجل السريري', 'Copy Clinical SQL')}</span>
+                  </button>
+                )}
               </div>
-            )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => openWhatsAppReminder(selectedPatient, null, 'payment')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{t('إرسال كشف الحساب عبر واتساب', 'Send Balance via WhatsApp')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedPatientId(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
-              >
-                {t('إغلاق', 'Close')}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPatientId(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                >
+                  {t('إغلاق', 'Close')}
+                </button>
+                <button
+                  type="button"
+                  disabled={clinicalSaving}
+                  onClick={() => handleSaveClinicalChart(selectedPatient)}
+                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm"
+                >
+                  {clinicalSaving
+                    ? t('جاري الحفظ...', 'Saving...')
+                    : t('حفظ السجل السريري التخصصي', 'Save Clinical Chart')}
+                </button>
+              </div>
             </div>
           </div>
         </div>
