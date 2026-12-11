@@ -2229,6 +2229,9 @@ export default function ClinicFlowIraq() {
   useEffect(() => {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
+    document.documentElement.style.colorScheme = 'light';
+    document.body.style.backgroundColor = '#f8fafc';
+    document.body.style.color = '#0f172a';
   }, [lang]);
 
   // Save demo mode edits locally if user is playing with demo account
@@ -4336,7 +4339,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
   const selectedPatient = selectedPatientId ? patientMap[selectedPatientId] : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row" dir={isRTL ? 'rtl' : 'ltr'}>
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row" style={{ colorScheme: 'light' }} dir={isRTL ? 'rtl' : 'ltr'}>
       {/* Toast */}
       {toast && (
         <div
@@ -4796,14 +4799,19 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       >
                         <div>
                           <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <h4 className="font-bold text-base text-[#0f2942]">{pt.fullName}</h4>
-                              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5" dir="ltr">
-                                <Phone className="w-3.5 h-3.5 text-teal-600" />
-                                <span>{pt.phone}</span>
+                            <div className="min-w-0 flex-1">
+                              <h4
+                                className="font-extrabold text-base sm:text-lg text-slate-900 leading-snug break-words"
+                                style={{ color: '#0f2942' }}
+                              >
+                                {pt.fullName || pt.phone || t('مريض بدون اسم', 'Unnamed Patient')}
+                              </h4>
+                              <p className="text-xs text-slate-600 mt-0.5 flex items-center gap-1.5" dir="ltr">
+                                <Phone className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                                <span className="font-mono">{pt.phone}</span>
                               </p>
                             </div>
-                            <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${pay.cls}`}>
+                            <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 whitespace-nowrap ${pay.cls}`}>
                               {lang === 'ar' ? pay.ar : pay.en}
                             </span>
                           </div>
@@ -5223,7 +5231,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                     <button
                                       type="button"
                                       onClick={() => pt && setSelectedPatientId(pt.id)}
-                                      className="font-extrabold text-sm sm:text-base text-[#0f2942] hover:text-teal-700 hover:underline text-right"
+                                      className="font-extrabold text-sm sm:text-base text-slate-900 hover:text-teal-700 hover:underline text-right break-words" style={{ color: '#0f2942' }}
                                     >
                                       {pt?.fullName || '—'}
                                     </button>
@@ -5463,13 +5471,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                         e.stopPropagation();
                                         setCalendarDate(cell.dateStr);
                                       }}
-                                      className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] truncate text-slate-800 font-semibold border border-slate-200"
+                                      className="px-1 py-0.5 rounded bg-slate-100 text-[9px] sm:text-[10px] leading-tight text-slate-900 font-bold border border-slate-200 overflow-hidden"
                                       title={`${formatTime12h(apt.time, lang)} - ${pt?.fullName || ''} (${apt.type})`}
                                     >
-                                      <span className="font-extrabold text-teal-700" dir="ltr">
+                                      <span className="block sm:inline font-extrabold text-teal-700" dir="ltr">
                                         {apt.time}
                                       </span>{' '}
-                                      {pt?.fullName || ''}
+                                      <span className="block sm:inline truncate" style={{ color: '#0f2942' }}>
+                                        {pt?.fullName || '—'}
+                                      </span>
                                     </div>
                                   );
                                 })}
@@ -5516,15 +5526,22 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             return (
                               <div
                                 key={apt.id}
-                                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3"
+                                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                               >
-                                <div className="flex items-center gap-3 min-w-0">
+                                <div className="flex items-start gap-3 min-w-0 flex-1">
                                   <span className="px-2.5 py-1.5 rounded-lg bg-[#0f2942] text-white text-xs font-extrabold shrink-0" dir="ltr">
                                     {formatTime12h(apt.time, lang)}
                                   </span>
-                                  <div className="min-w-0">
-                                    <p className="font-bold text-sm text-[#0f2942] truncate">{pt?.fullName || '—'}</p>
-                                    <p className="text-xs text-teal-800 font-semibold truncate">{apt.type}</p>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-extrabold text-sm text-slate-900 break-words" style={{ color: '#0f2942' }}>
+                                      {pt?.fullName || '—'}
+                                    </p>
+                                    {pt?.phone && (
+                                      <p className="text-[11px] text-slate-500 font-mono" dir="ltr">
+                                        {pt.phone}
+                                      </p>
+                                    )}
+                                    <p className="text-xs text-teal-800 font-bold break-words mt-0.5">{apt.type}</p>
                                   </div>
                                 </div>
 
@@ -5603,7 +5620,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                           <div key={pt.id} className="p-4 rounded-2xl border border-slate-200 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                               <div className="flex items-center gap-2">
-                                <h4 className="font-extrabold text-sm sm:text-base text-[#0f2942]">{pt.fullName}</h4>
+                                <h4 className="font-extrabold text-sm sm:text-base text-slate-900 break-words" style={{ color: '#0f2942' }}>{pt.fullName}</h4>
                                 <span className="text-xs text-slate-500 font-mono" dir="ltr">
                                   ({pt.phone})
                                 </span>
@@ -7176,7 +7193,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-bold text-lg text-[#0f2942]">{selectedPatient.fullName}</h3>
+                  <h3 className="font-extrabold text-lg text-slate-900 break-words" style={{ color: '#0f2942' }}>{selectedPatient.fullName}</h3>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono" dir="ltr">
                     {selectedPatient.phone}
                   </span>
