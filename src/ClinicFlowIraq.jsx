@@ -2166,6 +2166,8 @@ export default function ClinicFlowIraq() {
   const [clinicalDraft, setClinicalDraft] = useState(getEmptyClinicalChart());
   const [clinicalSaving, setClinicalSaving] = useState(false);
   const [paymentAddAmount, setPaymentAddAmount] = useState('');
+  const [financialEditDraft, setFinancialEditDraft] = useState({ totalAmount: '0', paidAmount: '0', notes: '' });
+  const [financialSaving, setFinancialSaving] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
 
   const [appointmentModal, setAppointmentModal] = useState(null);
@@ -3192,6 +3194,12 @@ I would like to activate/renew my clinic subscription via SuperQi:
     if (pt) {
       const chart = normalizeClinicalChart(pt.clinicalChart);
       setClinicalDraft(chart);
+      setFinancialEditDraft({
+        totalAmount: String(Number(pt.totalAmount) || 0),
+        paidAmount: String(Number(pt.paidAmount) || 0),
+        notes: pt.notes || '',
+      });
+      setPaymentAddAmount('');
       // Auto-open the active specialty tab if patient already has records
       if (chart.department === 'beauty') setPatientDetailTab('beauty');
       else if (chart.endoCases.length > 0) setPatientDetailTab('endo');
@@ -3204,12 +3212,23 @@ I would like to activate/renew my clinic subscription via SuperQi:
   const handleSaveClinicalChart = async (patient, nextChartOverride = null) => {
     if (!currentClinic || !patient) return;
     const chartToSave = normalizeClinicalChart(nextChartOverride || clinicalDraft);
+    const nextTotal = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
+    const nextPaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+    const nextNotes = (financialEditDraft.notes ?? patient.notes ?? '').trim();
     setClinicalDraft(chartToSave);
 
     setStore((prev) => ({
       ...prev,
       patients: prev.patients.map((p) =>
-        p.id === patient.id ? { ...p, clinicalChart: chartToSave } : p
+        p.id === patient.id
+          ? {
+              ...p,
+              clinicalChart: chartToSave,
+              totalAmount: nextTotal,
+              paidAmount: nextPaid,
+              notes: nextNotes,
+            }
+          : p
       ),
     }));
 
@@ -3218,7 +3237,12 @@ I would like to activate/renew my clinic subscription via SuperQi:
       try {
         const { error } = await supabase
           .from('patients')
-          .update({ clinical_chart: chartToSave })
+          .update({
+            clinical_chart: chartToSave,
+            total_amount_iqd: nextTotal,
+            paid_amount_iqd: nextPaid,
+            notes: nextNotes,
+          })
           .eq('id', patient.id);
 
         if (error) {
@@ -3249,8 +3273,10 @@ I would like to activate/renew my clinic subscription via SuperQi:
   const handleRecordInstallment = async (patient) => {
     const addVal = Math.max(0, Number(normalizeDigits(paymentAddAmount)) || 0);
     if (!addVal || !currentClinic) return;
-    const newPaid = (Number(patient.paidAmount) || 0) + addVal;
+    const basePaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount ?? patient.paidAmount)) || 0);
+    const newPaid = basePaid + addVal;
 
+    setFinancialEditDraft((prev) => ({ ...prev, paidAmount: String(newPaid) }));
     setStore((prev) => ({
       ...prev,
       patients: prev.patients.map((p) => (p.id === patient.id ? { ...p, paidAmount: newPaid } : p)),
@@ -3274,6 +3300,49 @@ I would like to activate/renew my clinic subscription via SuperQi:
       `Recorded payment of ${formatIQD(addVal, 'en')} from ${patient.fullName}`
     );
     notify('تم تسجيل الدفعة ومزامنتها فوراً', 'Payment recorded & synced');
+  };
+
+  const handleSavePatientFinancials = async (patient) => {
+    if (!patient || !currentClinic) return;
+    const nextTotal = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
+    const nextPaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+    const nextNotes = (financialEditDraft.notes ?? '').trim();
+
+    setStore((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) =>
+        p.id === patient.id
+          ? { ...p, totalAmount: nextTotal, paidAmount: nextPaid, notes: nextNotes }
+          : p
+      ),
+    }));
+
+    if (supabase && !isDemoMode) {
+      setFinancialSaving(true);
+      try {
+        const { error } = await supabase
+          .from('patients')
+          .update({
+            total_amount_iqd: nextTotal,
+            paid_amount_iqd: nextPaid,
+            notes: nextNotes,
+          })
+          .eq('id', patient.id);
+        if (error) {
+          notify(`خطأ في تعديل الحساب المالي: ${error.message}`, `Financial update error: ${error.message}`, 'error');
+          return;
+        }
+      } finally {
+        setFinancialSaving(false);
+      }
+    }
+
+    await logActivity(
+      currentClinic.id,
+      `تعديل الحساب المالي للمريض ${patient.fullName} (الكلي: ${formatIQD(nextTotal, 'ar')} • المدفوع: ${formatIQD(nextPaid, 'ar')})`,
+      `Updated financials for ${patient.fullName} (Total: ${formatIQD(nextTotal, 'en')} • Paid: ${formatIQD(nextPaid, 'en')})`
+    );
+    notify('تم تعديل وحفظ المبلغ الكلي والمدفوع بنجاح!', 'Total & Paid amounts updated and synced!');
   };
 
   const handleDeletePatient = async (patientId) => {
@@ -4899,14 +4968,21 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             </p>
                           )}
 
-                          {/* IQD Financial Bar */}
-                          <div className="mt-3 grid grid-cols-3 gap-2 text-center bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-xs">
+                          {/* IQD Financial Bar (Tap to Edit Total & Paid Directly) */}
+                          <div
+                            onClick={() => {
+                              setSelectedPatientId(pt.id);
+                              setTimeout(() => setPatientDetailTab('payments'), 0);
+                            }}
+                            title={t('اضغط لتعديل المبلغ الكلي أو المدفوع', 'Tap to edit Total or Paid amount')}
+                            className="mt-3 grid grid-cols-3 gap-2 text-center bg-slate-50 hover:bg-teal-50/50 cursor-pointer p-2.5 rounded-xl border border-slate-200 hover:border-teal-300 transition text-xs"
+                          >
                             <div>
-                              <span className="text-[10px] text-slate-500 block">{t('الكلي', 'Total')}</span>
+                              <span className="text-[10px] text-slate-500 block">{t('الكلي ✎', 'Total ✎')}</span>
                               <span className="font-bold text-slate-800">{formatIQD(pay.total, lang)}</span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-slate-500 block">{t('المدفوع', 'Paid')}</span>
+                              <span className="text-[10px] text-slate-500 block">{t('المدفوع ✎', 'Paid ✎')}</span>
                               <span className="font-bold text-emerald-700">{formatIQD(pay.paid, lang)}</span>
                             </div>
                             <div>
@@ -8450,56 +8526,172 @@ ${snippet}` : snippet,
               )}
 
               {/* ========================================================= */}
-              {/* TAB 4: IQD INSTALLMENT PAYMENTS & GENERAL NOTES           */}
+              {/* TAB 4: DIRECT EDITABLE TOTAL & PAID IQD + INSTALLMENTS    */}
               {/* ========================================================= */}
               {patientDetailTab === 'payments' && (
                 <div className="space-y-4">
                   {(() => {
-                    const meta = getPaymentMeta(selectedPatient);
+                    const draftTotalNum = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
+                    const draftPaidNum = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+                    const draftRemainingNum = Math.max(0, draftTotalNum - draftPaidNum);
+
                     return (
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                        <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                            <span className="text-[10px] text-slate-500 block">{t('المبلغ الكلي', 'Total')}</span>
-                            <span className="font-bold text-slate-800">{formatIQD(meta.total, lang)}</span>
+                      <div className="space-y-4">
+                        {/* Live Summary Banner */}
+                        <div className="grid grid-cols-3 gap-2.5 text-center text-xs bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
+                          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                            <span className="text-[11px] text-slate-500 block">{t('المبلغ الكلي', 'Total Amount')}</span>
+                            <span className="text-sm sm:text-base font-extrabold text-[#0f2942] mt-0.5 block">
+                              {formatIQD(draftTotalNum, lang)}
+                            </span>
                           </div>
-                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                            <span className="text-[10px] text-slate-500 block">{t('المدفوع', 'Paid')}</span>
-                            <span className="font-bold text-emerald-700">{formatIQD(meta.paid, lang)}</span>
+                          <div className="bg-white p-3 rounded-xl border border-emerald-200 shadow-sm">
+                            <span className="text-[11px] text-emerald-700 block">{t('المبلغ المدفوع', 'Paid Amount')}</span>
+                            <span className="text-sm sm:text-base font-extrabold text-emerald-700 mt-0.5 block">
+                              {formatIQD(draftPaidNum, lang)}
+                            </span>
                           </div>
-                          <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                            <span className="text-[10px] text-slate-500 block">{t('المتبقي', 'Remaining')}</span>
-                            <span className="font-bold text-amber-700">{formatIQD(meta.remaining, lang)}</span>
+                          <div className="bg-white p-3 rounded-xl border border-amber-200 shadow-sm">
+                            <span className="text-[11px] text-amber-700 block">{t('المتبقي على المريض', 'Remaining')}</span>
+                            <span className="text-sm sm:text-base font-extrabold text-amber-700 mt-0.5 block">
+                              {formatIQD(draftRemainingNum, lang)}
+                            </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            dir="ltr"
-                            placeholder={t('مبلغ الدفعة الجديدة (مثال: 50000)', 'New payment IQD (e.g. 50000)')}
-                            value={paymentAddAmount}
-                            onChange={(e) => setPaymentAddAmount(e.target.value)}
-                            className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                        {/* BOX 1: DIRECTLY EDIT TOTAL AMOUNT & PAID AMOUNT */}
+                        <div className="p-4 rounded-2xl bg-white border-2 border-teal-500/40 shadow-sm space-y-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h4 className="font-extrabold text-sm text-[#0f2942]">
+                                {t('تعديل المبلغ الكلي والمبلغ المدفوع مباشرة (د.ع)', 'Directly Edit Total & Paid Amounts (IQD)')}
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                {t(
+                                  'غيّر الرقم الكلي للعلاج أو المبلغ المدفوع بحرية وسيتم حساب المتبقي تلقائياً.',
+                                  'Change the total treatment cost or paid amount directly — remaining balance updates automatically.'
+                                )}
+                              </p>
+                            </div>
+
+                            {draftTotalNum > 0 && draftPaidNum !== draftTotalNum && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFinancialEditDraft((prev) => ({
+                                    ...prev,
+                                    paidAmount: String(draftTotalNum),
+                                  }))
+                                }
+                                className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold"
+                              >
+                                ✓ {t('تسديد كامل المبلغ', 'Mark Paid in Full')}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">
+                                {t('المبلغ الكلي للعلاج (Total IQD)', 'Total Treatment Amount (IQD)')}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                dir="ltr"
+                                placeholder="250000"
+                                value={financialEditDraft.totalAmount}
+                                onChange={(e) =>
+                                  setFinancialEditDraft((prev) => ({
+                                    ...prev,
+                                    totalAmount: e.target.value,
+                                  }))
+                                }
+                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:outline-none text-sm font-extrabold text-[#0f2942] bg-slate-50/50"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-xs font-bold text-emerald-800 mb-1">
+                                {t('المبلغ المدفوع حتى الآن (Paid IQD)', 'Paid Amount So Far (IQD)')}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                dir="ltr"
+                                placeholder="100000"
+                                value={financialEditDraft.paidAmount}
+                                onChange={(e) =>
+                                  setFinancialEditDraft((prev) => ({
+                                    ...prev,
+                                    paidAmount: e.target.value,
+                                  }))
+                                }
+                                className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-300 focus:border-emerald-600 focus:outline-none text-sm font-extrabold text-emerald-800 bg-emerald-50/30"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={financialSaving}
+                              onClick={() => handleSavePatientFinancials(selectedPatient)}
+                              className="px-5 py-2.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] disabled:opacity-60 text-white text-xs font-bold shadow-sm"
+                            >
+                              {financialSaving
+                                ? t('جاري حفظ المبالغ...', 'Saving...')
+                                : t('حفظ تعديل المبلغ الكلي والمدفوع', 'Save Total & Paid Changes')}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* BOX 2: QUICK ADD NEW INSTALLMENT ON TOP OF PAID */}
+                        <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-2.5">
+                          <p className="text-xs font-extrabold text-emerald-950">
+                            {t('أو إضافة دفعة قسط جديدة فوق المدفوع الحالي:', 'Or Add a New Installment Payment on Top of Paid:')}
+                          </p>
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              dir="ltr"
+                              placeholder={t('مبلغ الدفعة الجديدة (مثال: 50000)', 'New payment IQD (e.g. 50000)')}
+                              value={paymentAddAmount}
+                              onChange={(e) => setPaymentAddAmount(e.target.value)}
+                              className="flex-1 px-3.5 py-2 rounded-xl border border-emerald-300 text-xs font-bold bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRecordInstallment(selectedPatient)}
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 shadow-sm"
+                            >
+                              {t('+ إضافة دفعة للمدفوع', '+ Add Installment')}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* BOX 3: EDITABLE GENERAL CLINICAL / FINANCIAL NOTES */}
+                        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                          <label className="block text-xs font-bold text-slate-700">
+                            {t('ملاحظات الحساب وخطة العلاج العامة (قابلة للتعديل):', 'General Treatment & Financial Notes (Editable):')}
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={financialEditDraft.notes || ''}
+                            onChange={(e) =>
+                              setFinancialEditDraft((prev) => ({
+                                ...prev,
+                                notes: e.target.value,
+                              }))
+                            }
+                            placeholder={t('اكتب أي ملاحظات مالية أو علاجية للمريض...', 'Write any payment or clinical notes...')}
+                            className="w-full p-3 rounded-xl border border-slate-300 text-xs bg-white"
                           />
-                          <button
-                            type="button"
-                            onClick={() => handleRecordInstallment(selectedPatient)}
-                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
-                          >
-                            {t('+ تسجيل دفعة', '+ Add Payment')}
-                          </button>
                         </div>
                       </div>
                     );
                   })()}
-
-                  {selectedPatient.notes && (
-                    <div className="text-xs text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                      <p className="font-bold mb-1">{t('الملاحظات الطبية العامة:', 'General Clinical Notes:')}</p>
-                      <p>{selectedPatient.notes}</p>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
