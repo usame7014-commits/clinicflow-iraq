@@ -6865,10 +6865,10 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
       {/* MODAL: ADD / EDIT PATIENT (WITH BUILT-IN APPOINTMENT TIME & REASON) */}
       {patientModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
           <form
             onSubmit={handleSavePatient}
-            className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-xl space-y-4 my-8"
+            className="bg-white rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-xl space-y-4 my-3 sm:my-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base text-[#0f2942]">
@@ -7187,8 +7187,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
       {/* MODAL: SPECIALTY CLINICAL DENTAL CHART (ENDO / CROWN & BRIDGE / ORTHO) + IQD PAYMENTS */}
       {selectedPatient && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-4xl w-full p-4 sm:p-6 shadow-2xl space-y-4 my-4 max-h-[94vh] flex flex-col">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-start justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-4xl w-full p-4 sm:p-6 shadow-2xl space-y-4 my-2 sm:my-auto max-h-[92vh] flex flex-col">
             {/* Header */}
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
               <div>
@@ -8766,10 +8766,10 @@ ${snippet}` : snippet,
 
       {/* MODAL: BOOK / EDIT APPOINTMENT */}
       {appointmentModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveAppointment}
-            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 my-8"
+            className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 my-3 sm:my-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base text-[#0f2942]">
@@ -9004,8 +9004,8 @@ ${snippet}` : snippet,
 
       {/* MODAL: ADD FOLLOW-UP */}
       {followUpModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form onSubmit={handleAddFollowUp} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+          <form onSubmit={handleAddFollowUp} className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-xl space-y-4 my-4 sm:my-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base text-[#0f2942]">
                 {t('إضافة تذكير متابعة مريض', 'New Patient Follow-Up')}
@@ -9081,8 +9081,8 @@ ${snippet}` : snippet,
 
       {/* MODAL: WHATSAPP MESSAGE PREVIEW & SEND */}
       {whatsAppModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-xl space-y-4 my-4 sm:my-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base text-[#0f2942] flex items-center gap-2">
                 <MessageCircle className="w-5 h-5 text-emerald-600" />
