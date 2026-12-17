@@ -1080,10 +1080,230 @@ function diffDaysStr(fromDateStr, toDateStr) {
   return Math.round((toMs - fromMs) / 86400000);
 }
 
+function parseIQDNumber(rawVal) {
+  if (rawVal === null || rawVal === undefined || rawVal === '') return 0;
+  const cleaned = normalizeDigits(String(rawVal)).replace(/[^0-9.-]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
 function formatIQD(amount, lang = 'ar') {
-  const num = Math.round(Number(amount) || 0);
+  const num = parseIQDNumber(amount);
   const formatted = num.toLocaleString('en-US');
   return lang === 'ar' ? `${formatted} د.ع` : `${formatted} IQD`;
+}
+
+// Determine whether a patient / appointment belongs to Beauty & Laser (Purple) vs Dental (Green)
+function isBeautyAppointment(patient, apt = null) {
+  if (patient && normalizeClinicalChart(patient.clinicalChart).department === 'beauty') {
+    return true;
+  }
+  if (
+    apt &&
+    /(فيلر|فلر|بوتوكس|بوتكس|هيدرافيشل|هايدرافيشل|ليزر|نضارة|بلازما|ميزو|بشرة|خيوط تجميل|تقشير|filler|botox|hydra|laser|prp|skin\s*booster|aesthetic)/i.test(
+      String(apt.type || '')
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// Zero-Free Smart Iraqi Dinar Builder:
+// 1) Press +25,000 or +50,000 multiple times (e.g. 4x 50,000 = 200,000 IQD)
+// 2) Or type ONLY the short thousands number (e.g. 75 -> 75,000 IQD) with ',000' locked in!
+function SmartIQDInput({
+  label,
+  value,
+  onChange,
+  accent = 'navy', // 'navy' | 'emerald' | 'purple'
+  lang = 'ar',
+  compact = false,
+}) {
+  const isAr = lang === 'ar';
+  const currentIQD = parseIQDNumber(value);
+  const thousandsVal = currentIQD > 0 ? currentIQD / 1000 : '';
+
+  const [focusedText, setFocusedText] = useState(null);
+
+  const displayThousands =
+    focusedText !== null
+      ? focusedText
+      : thousandsVal === ''
+      ? ''
+      : Number.isInteger(thousandsVal)
+      ? String(thousandsVal)
+      : String(Number(thousandsVal.toFixed(2)));
+
+  const addDelta = (deltaIQD) => {
+    const next = Math.max(0, currentIQD + deltaIQD);
+    setFocusedText(null);
+    onChange(String(next));
+  };
+
+  const handleThousandsType = (rawInput) => {
+    const norm = normalizeDigits(rawInput).replace(/[^0-9.]/g, '');
+    setFocusedText(norm);
+    if (!norm || norm === '.') {
+      onChange('0');
+      return;
+    }
+    const numK = Number(norm);
+    if (Number.isFinite(numK)) {
+      onChange(String(Math.max(0, Math.round(numK * 1000))));
+    }
+  };
+
+  const accentBadgeCls =
+    accent === 'emerald'
+      ? 'bg-emerald-700 text-white'
+      : accent === 'purple'
+      ? 'bg-purple-700 text-white'
+      : 'bg-[#0f2942] text-white';
+
+  const primaryBtnCls =
+    accent === 'emerald'
+      ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white border-emerald-700'
+      : accent === 'purple'
+      ? 'bg-purple-600 hover:bg-purple-700 active:scale-95 text-white border-purple-700'
+      : 'bg-teal-600 hover:bg-teal-700 active:scale-95 text-white border-teal-700';
+
+  // Catch accidental extra zeros if user typed '50000' into the ',000' box (= 50,000,000 IQD)
+  const accidentalZerosSuggested =
+    currentIQD >= 10000000 && currentIQD % 1000000 === 0 ? Math.round(currentIQD / 1000) : null;
+
+  return (
+    <div className="p-3 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2.5">
+      {/* Top Row: Label + Live Big Comma-Formatted Total + Clear/Reset */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {label && <span className="text-xs font-extrabold text-slate-700">{label}</span>}
+        <div className="flex items-center gap-1.5 ml-auto">
+          <span className={`px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold shadow-sm ${accentBadgeCls}`}>
+            {formatIQD(currentIQD, lang)}
+          </span>
+          {currentIQD > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setFocusedText(null);
+                onChange('0');
+              }}
+              className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold"
+              title={isAr ? 'تصفير المبلغ إلى 0' : 'Reset to 0'}
+            >
+              {isAr ? 'تصفير 0' : 'Clear 0'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Primary Big Tap Buttons: +25,000 & +50,000 (Tap 4x 50,000 = 200,000!) */}
+      <div className="grid grid-cols-2 gap-2" dir="ltr">
+        <button
+          type="button"
+          onClick={() => addDelta(25000)}
+          className={`py-2 px-3 rounded-xl font-extrabold text-xs sm:text-sm border shadow-sm transition flex items-center justify-center gap-1 ${primaryBtnCls}`}
+        >
+          <span>+25,000</span>
+          <span className="text-[10px] opacity-90">{isAr ? 'د.ع' : 'IQD'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => addDelta(50000)}
+          className={`py-2 px-3 rounded-xl font-extrabold text-xs sm:text-sm border shadow-sm transition flex items-center justify-center gap-1 ${primaryBtnCls}`}
+        >
+          <span>+50,000</span>
+          <span className="text-[10px] opacity-90">{isAr ? 'د.ع' : 'IQD'}</span>
+        </button>
+      </div>
+
+      {/* Secondary Quick Tap Pills: +5k, +10k, +100k, and -25k Undo */}
+      <div className="grid grid-cols-4 gap-1.5" dir="ltr">
+        <button
+          type="button"
+          onClick={() => addDelta(5000)}
+          className="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-800 font-extrabold text-[11px] border border-slate-200 transition"
+        >
+          +5,000
+        </button>
+        <button
+          type="button"
+          onClick={() => addDelta(10000)}
+          className="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-800 font-extrabold text-[11px] border border-slate-200 transition"
+        >
+          +10,000
+        </button>
+        <button
+          type="button"
+          onClick={() => addDelta(100000)}
+          className="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-800 font-extrabold text-[11px] border border-slate-200 transition"
+        >
+          +100,000
+        </button>
+        <button
+          type="button"
+          disabled={currentIQD === 0}
+          onClick={() => addDelta(-25000)}
+          className="py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-40 text-amber-800 font-extrabold text-[11px] border border-amber-200 transition"
+          title={isAr ? 'إنقاص 25,000 د.ع' : 'Subtract 25,000 IQD'}
+        >
+          -25,000
+        </button>
+      </div>
+
+      {/* Zero-Free Short Number Input: Type '75' -> ',000' is pre-attached (= 75,000 IQD) */}
+      <div className="pt-0.5">
+        {!compact && (
+          <span className="block text-[10px] font-bold text-slate-500 mb-1">
+            {isAr
+              ? 'أو اكتب الرقم بالآلاف فقط بدون أصفار (مثال: اكتب 75 يعني 75,000 د.ع):'
+              : 'Or type short number in thousands without zeros (e.g. 75 = 75,000 IQD):'}
+          </span>
+        )}
+        <div
+          className="flex items-stretch rounded-xl border border-slate-300 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-500/20 overflow-hidden bg-slate-50"
+          dir="ltr"
+        >
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder={isAr ? 'اكتب الرقم فقط (مثلاً 75)' : 'Short # (e.g. 75)'}
+            value={displayThousands}
+            onFocus={() =>
+              setFocusedText(
+                thousandsVal === ''
+                  ? ''
+                  : Number.isInteger(thousandsVal)
+                  ? String(thousandsVal)
+                  : String(Number(thousandsVal.toFixed(2)))
+              )
+            }
+            onBlur={() => setFocusedText(null)}
+            onChange={(e) => handleThousandsType(e.target.value)}
+            className="flex-1 min-w-0 px-3 py-2 text-sm font-extrabold text-[#0f2942] bg-white focus:outline-none text-right"
+          />
+          <span className="px-3 py-2 bg-slate-200/90 text-slate-800 font-mono font-extrabold text-xs sm:text-sm flex items-center border-l border-slate-300 shrink-0 select-none">
+            ,000 {isAr ? 'د.ع' : 'IQD'}
+          </span>
+        </div>
+
+        {accidentalZerosSuggested !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              setFocusedText(null);
+              onChange(String(accidentalZerosSuggested));
+            }}
+            className="mt-1.5 w-full py-1.5 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-[11px] font-extrabold text-center"
+          >
+            {isAr
+              ? `تنبيه: الأصفار (,000) مضافة تلقائياً! هل تقصد ${formatIQD(accidentalZerosSuggested, 'ar')}؟ اضغط هنا للتصحيح`
+              : `Note: ',000' is added automatically! Did you mean ${formatIQD(accidentalZerosSuggested, 'en')}? Tap to fix`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function formatIraqiWhatsAppPhone(rawPhone) {
@@ -2200,6 +2420,7 @@ export default function ClinicFlowIraq() {
   const [patientPayFilter, setPatientPayFilter] = useState('all');
   const [aptSearch, setAptSearch] = useState('');
   const [aptStatusFilter, setAptStatusFilter] = useState('all');
+  const [aptDeptFilter, setAptDeptFilter] = useState('all'); // 'all' | 'dental' | 'beauty'
   const [aptDateFilter, setAptDateFilter] = useState('');
   const [calendarView, setCalendarView] = useState('daily'); // daily | weekly | list
   const [calendarDate, setCalendarDate] = useState(getTodayStr());
@@ -3028,8 +3249,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
       }
     }
 
-    const totalAmount = Math.max(0, Number(normalizeDigits(d.totalAmount)) || 0);
-    const paidAmount = Math.max(0, Number(normalizeDigits(d.paidAmount)) || 0);
+    const totalAmount = parseIQDNumber(d.totalAmount);
+    const paidAmount = parseIQDNumber(d.paidAmount);
     setSavingBusy(true);
 
     try {
@@ -3220,8 +3441,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
   const handleSaveClinicalChart = async (patient, nextChartOverride = null) => {
     if (!currentClinic || !patient) return;
     const chartToSave = normalizeClinicalChart(nextChartOverride || clinicalDraft);
-    const nextTotal = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
-    const nextPaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+    const nextTotal = parseIQDNumber(financialEditDraft.totalAmount);
+    const nextPaid = parseIQDNumber(financialEditDraft.paidAmount);
     const nextNotes = (financialEditDraft.notes ?? patient.notes ?? '').trim();
     setClinicalDraft(chartToSave);
 
@@ -3279,9 +3500,9 @@ I would like to activate/renew my clinic subscription via SuperQi:
   };
 
   const handleRecordInstallment = async (patient) => {
-    const addVal = Math.max(0, Number(normalizeDigits(paymentAddAmount)) || 0);
+    const addVal = parseIQDNumber(paymentAddAmount);
     if (!addVal || !currentClinic) return;
-    const basePaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount ?? patient.paidAmount)) || 0);
+    const basePaid = parseIQDNumber(financialEditDraft.paidAmount ?? patient.paidAmount);
     const newPaid = basePaid + addVal;
 
     setFinancialEditDraft((prev) => ({ ...prev, paidAmount: String(newPaid) }));
@@ -3312,8 +3533,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
   const handleSavePatientFinancials = async (patient) => {
     if (!patient || !currentClinic) return;
-    const nextTotal = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
-    const nextPaid = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+    const nextTotal = parseIQDNumber(financialEditDraft.totalAmount);
+    const nextPaid = parseIQDNumber(financialEditDraft.paidAmount);
     const nextNotes = (financialEditDraft.notes ?? '').trim();
 
     setStore((prev) => ({
@@ -3640,8 +3861,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
       let patientNameForLog = patientMap[targetPatientId]?.fullName || '';
 
       if (quickNewPatient) {
-        const qTotal = Math.max(0, Number(normalizeDigits(quickPatientData.totalAmount)) || 0);
-        const qPaid = Math.max(0, Number(normalizeDigits(quickPatientData.paidAmount)) || 0);
+        const qTotal = parseIQDNumber(quickPatientData.totalAmount);
+        const qPaid = parseIQDNumber(quickPatientData.paidAmount);
         patientNameForLog = quickPatientData.fullName.trim();
 
         if (supabase && !isDemoMode) {
@@ -4078,10 +4299,21 @@ I would like to activate/renew my clinic subscription via SuperQi:
     });
   }, [clinicPatients, patientSearch, patientPayFilter, activeTab, patientScheduleMap]);
 
+  const matchesAptDeptFilter = useCallback(
+    (apt) => {
+      if (aptDeptFilter === 'all') return true;
+      const pt = patientMap[apt.patientId];
+      const isBeauty = isBeautyAppointment(pt, apt);
+      return aptDeptFilter === 'beauty' ? isBeauty : !isBeauty;
+    },
+    [aptDeptFilter, patientMap]
+  );
+
   const filteredAppointments = useMemo(() => {
     const q = normalizeDigits(aptSearch).trim().toLowerCase();
     return clinicAppointments
       .filter((a) => {
+        if (!matchesAptDeptFilter(a)) return false;
         if (aptStatusFilter !== 'all' && a.status !== aptStatusFilter) return false;
         if (aptDateFilter && a.date !== aptDateFilter) return false;
         if (!q) return true;
@@ -4093,7 +4325,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
         );
       })
       .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  }, [clinicAppointments, aptStatusFilter, aptDateFilter, aptSearch, patientMap]);
+  }, [clinicAppointments, matchesAptDeptFilter, aptStatusFilter, aptDateFilter, aptSearch, patientMap]);
 
   const weekDays = useMemo(() => {
     return Array.from({ length: 7 }, (_, idx) => addDaysStr(calendarDate, idx));
@@ -4847,20 +5079,41 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       {stats.todayApts.map((apt) => {
                         const pt = patientMap[apt.patientId];
                         const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                        const isBeauty = isBeautyAppointment(pt, apt);
                         return (
                           <div
                             key={apt.id}
-                            className="p-3.5 rounded-xl border border-slate-200 hover:border-teal-300 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            className={`p-3.5 rounded-xl border-2 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              isBeauty
+                                ? 'bg-purple-50/80 border-purple-300 hover:border-purple-500'
+                                : 'bg-emerald-50/75 border-emerald-300 hover:border-emerald-500'
+                            }`}
                           >
                             <div className="flex items-start gap-3">
-                              <div className="px-2.5 py-1.5 rounded-lg bg-[#0f2942] text-white text-xs font-bold shrink-0" dir="ltr">
-                                {apt.time}
+                              <div
+                                className={`px-2.5 py-1.5 rounded-lg text-white text-xs font-extrabold shrink-0 shadow-sm ${
+                                  isBeauty ? 'bg-purple-700' : 'bg-emerald-700'
+                                }`}
+                                dir="ltr"
+                              >
+                                {formatTime12h(apt.time, lang)}
                               </div>
                               <div>
-                                <p className="font-bold text-sm text-[#0f2942]">
-                                  {pt?.fullName || t('مريض محذوف', 'Unknown Patient')}
-                                </p>
-                                <p className="text-xs text-slate-500">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-extrabold text-sm text-slate-900" style={{ color: '#0f2942' }}>
+                                    {pt?.fullName || t('مريض محذوف', 'Unknown Patient')}
+                                  </p>
+                                  <span
+                                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                      isBeauty
+                                        ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                        : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    }`}
+                                  >
+                                    {isBeauty ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
+                                  </span>
+                                </div>
+                                <p className={`text-xs font-bold mt-0.5 ${isBeauty ? 'text-purple-900' : 'text-emerald-900'}`}>
                                   {apt.type} • {apt.duration} {t('دقيقة', 'min')}
                                 </p>
                               </div>
@@ -5016,19 +5269,23 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
                             if (nextApt) {
                               const stMeta = STATUS_META[nextApt.status] || STATUS_META.scheduled;
-                              const isTodayApt = nextApt.date === todayStr;
+                              const isBeautyCard = isBeautyAppointment(pt, nextApt);
                               return (
                                 <div
-                                  className={`mt-3 p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-                                    isTodayApt
-                                      ? 'bg-teal-50/90 border-teal-300'
-                                      : 'bg-sky-50/70 border-sky-200'
+                                  className={`mt-3 p-3 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                                    isBeautyCard
+                                      ? 'bg-purple-50/85 border-purple-300'
+                                      : 'bg-emerald-50/80 border-emerald-300'
                                   }`}
                                 >
                                   <div className="space-y-1 min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0f2942] text-white text-[11px] font-extrabold">
-                                        <Clock className="w-3 h-3 text-teal-300" />
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-white text-[11px] font-extrabold ${
+                                          isBeautyCard ? 'bg-purple-700' : 'bg-emerald-700'
+                                        }`}
+                                      >
+                                        <Clock className="w-3 h-3 text-white/80" />
                                         <span dir="ltr">{formatTime12h(nextApt.time, lang)}</span>
                                       </span>
                                       <span className="text-xs font-extrabold text-[#0f2942]">
@@ -5239,134 +5496,180 @@ I would like to activate/renew my clinic subscription via SuperQi:
             </div>
           )}
 
-          {/* 3. APPOINTMENTS & CALENDAR (DAILY • WEEKLY • MONTHLY • BY PATIENT) */}
+          {/* 3. APPOINTMENTS & CALENDAR (GREEN = DENTAL • PURPLE = BEAUTY) */}
           {activeTab === 'appointments' && (
             <div className="space-y-4">
               {/* Top Navigation & View Switcher */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-                {/* 4 Clear Views: Daily | Weekly | Monthly | All / By Patient */}
-                <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit">
-                  {[
-                    { id: 'daily', ar: 'يومي', en: 'Daily' },
-                    { id: 'weekly', ar: 'أسبوعي', en: 'Weekly' },
-                    { id: 'monthly', ar: 'شهري', en: 'Monthly' },
-                    { id: 'patients_schedule', ar: 'مواعيد كل مريض', en: 'By Patient' },
-                    { id: 'list', ar: 'كل المواعيد', en: 'All List' },
-                  ].map((v) => (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => setCalendarView(v.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        calendarView === v.id ? 'bg-[#0f2942] text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'
-                      }`}
-                    >
-                      {lang === 'ar' ? v.ar : v.en}
-                    </button>
-                  ))}
+              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+                  {/* 5 Clear Views: Daily | Weekly | Monthly | By Patient | All List */}
+                  <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit">
+                    {[
+                      { id: 'daily', ar: 'يومي', en: 'Daily' },
+                      { id: 'weekly', ar: 'أسبوعي', en: 'Weekly' },
+                      { id: 'monthly', ar: 'شهري', en: 'Monthly' },
+                      { id: 'patients_schedule', ar: 'مواعيد كل مريض', en: 'By Patient' },
+                      { id: 'list', ar: 'كل المواعيد', en: 'All List' },
+                    ].map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setCalendarView(v.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                          calendarView === v.id ? 'bg-[#0f2942] text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'
+                        }`}
+                      >
+                        {lang === 'ar' ? v.ar : v.en}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Date / Month Controls OR Search Bar */}
+                  {calendarView === 'daily' || calendarView === 'weekly' || calendarView === 'monthly' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCalendarDate(
+                            calendarView === 'monthly'
+                              ? addMonthsStr(calendarDate, -1)
+                              : addDaysStr(calendarDate, calendarView === 'weekly' ? -7 : -1)
+                          )
+                        }
+                        className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50"
+                        title={t('السابق', 'Previous')}
+                      >
+                        {isRTL ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                      </button>
+
+                      {calendarView === 'monthly' ? (
+                        <div className="px-3.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-extrabold text-[#0f2942]">
+                          {lang === 'ar'
+                            ? `${MONTH_NAMES_AR[monthGridData.monthIdx]} ${monthGridData.year}`
+                            : `${MONTH_NAMES_EN[monthGridData.monthIdx]} ${monthGridData.year}`}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="date"
+                            value={calendarDate}
+                            onChange={(e) => setCalendarDate(e.target.value || todayStr)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold"
+                          />
+                          <span className="hidden sm:inline-block text-xs font-bold text-teal-700 bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200">
+                            {getWeekdayName(calendarDate, lang, true)}
+                          </span>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setCalendarDate(todayStr)}
+                        className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-xs font-bold text-teal-800 border border-teal-200"
+                      >
+                        {t('اليوم', 'Today')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCalendarDate(
+                            calendarView === 'monthly'
+                              ? addMonthsStr(calendarDate, 1)
+                              : addDaysStr(calendarDate, calendarView === 'weekly' ? 7 : 1)
+                          )
+                        }
+                        className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50"
+                        title={t('التالي', 'Next')}
+                      >
+                        {isRTL ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2 flex-1 lg:justify-end">
+                      <input
+                        type="text"
+                        placeholder={t('ابحث باسم المريض أو سبب الموعد...', 'Search patient or appointment reason...')}
+                        value={aptSearch}
+                        onChange={(e) => setAptSearch(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs min-w-[200px]"
+                      />
+                      <select
+                        value={aptStatusFilter}
+                        onChange={(e) => setAptStatusFilter(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-white font-semibold"
+                      >
+                        <option value="all">{t('كل الحالات', 'All Statuses')}</option>
+                        {Object.entries(STATUS_META).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {lang === 'ar' ? v.ar : v.en}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => openBookAppointment({ date: calendarDate })}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-sm shrink-0"
+                  >
+                    <CalendarPlus className="w-4 h-4" />
+                    <span>{t('+ حجز موعد جديد', '+ Book Appointment')}</span>
+                  </button>
                 </div>
 
-                {/* Date / Month Controls OR Search Bar */}
-                {calendarView === 'daily' || calendarView === 'weekly' || calendarView === 'monthly' ? (
+                {/* COLOR KEY & 1-TAP DEPARTMENT FILTER: GREEN = DENTAL | PURPLE = BEAUTY */}
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {t('تمييز ألوان المواعيد:', 'Color Key & Filter:')}
+                    </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        setCalendarDate(
-                          calendarView === 'monthly'
-                            ? addMonthsStr(calendarDate, -1)
-                            : addDaysStr(calendarDate, calendarView === 'weekly' ? -7 : -1)
-                        )
-                      }
-                      className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50"
-                      title={t('السابق', 'Previous')}
+                      onClick={() => setAptDeptFilter('all')}
+                      className={`px-3 py-1 rounded-full text-xs font-extrabold border transition ${
+                        aptDeptFilter === 'all'
+                          ? 'bg-[#0f2942] text-white border-[#0f2942] shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
                     >
-                      {isRTL ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                      {t('الكل (أسنان + تجميل)', 'All (Dental + Beauty)')}
                     </button>
-
-                    {calendarView === 'monthly' ? (
-                      <div className="px-3.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-extrabold text-[#0f2942]">
-                        {lang === 'ar'
-                          ? `${MONTH_NAMES_AR[monthGridData.monthIdx]} ${monthGridData.year}`
-                          : `${MONTH_NAMES_EN[monthGridData.monthIdx]} ${monthGridData.year}`}
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="date"
-                          value={calendarDate}
-                          onChange={(e) => setCalendarDate(e.target.value || todayStr)}
-                          className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold"
-                        />
-                        <span className="hidden sm:inline-block text-xs font-bold text-teal-700 bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200">
-                          {getWeekdayName(calendarDate, lang, true)}
-                        </span>
-                      </div>
-                    )}
-
                     <button
                       type="button"
-                      onClick={() => setCalendarDate(todayStr)}
-                      className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-xs font-bold text-teal-800 border border-teal-200"
+                      onClick={() => setAptDeptFilter(aptDeptFilter === 'dental' ? 'all' : 'dental')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border-2 transition ${
+                        aptDeptFilter === 'dental'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-sm'
+                          : 'bg-emerald-50 text-emerald-900 border-emerald-400 hover:bg-emerald-100'
+                      }`}
                     >
-                      {t('اليوم', 'Today')}
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block ring-2 ring-white" />
+                      <span>🦷 {t('مرضى الأسنان (بالأخضر)', 'Dental Patients (Green)')}</span>
                     </button>
-
                     <button
                       type="button"
-                      onClick={() =>
-                        setCalendarDate(
-                          calendarView === 'monthly'
-                            ? addMonthsStr(calendarDate, 1)
-                            : addDaysStr(calendarDate, calendarView === 'weekly' ? 7 : 1)
-                        )
-                      }
-                      className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50"
-                      title={t('التالي', 'Next')}
+                      onClick={() => setAptDeptFilter(aptDeptFilter === 'beauty' ? 'all' : 'beauty')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border-2 transition ${
+                        aptDeptFilter === 'beauty'
+                          ? 'bg-purple-700 text-white border-purple-800 shadow-sm'
+                          : 'bg-purple-50 text-purple-900 border-purple-400 hover:bg-purple-100'
+                      }`}
                     >
-                      {isRTL ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      <span className="w-2.5 h-2.5 rounded-full bg-purple-500 inline-block ring-2 ring-white" />
+                      <span>💆‍♀️ {t('مرضى التجميل والليزر (بالبنفسجي)', 'Beauty & Laser (Purple)')}</span>
                     </button>
                   </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2 flex-1 lg:justify-end">
-                    <input
-                      type="text"
-                      placeholder={t('ابحث باسم المريض أو سبب الموعد...', 'Search patient or appointment reason...')}
-                      value={aptSearch}
-                      onChange={(e) => setAptSearch(e.target.value)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs min-w-[200px]"
-                    />
-                    <select
-                      value={aptStatusFilter}
-                      onChange={(e) => setAptStatusFilter(e.target.value)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-white font-semibold"
-                    >
-                      <option value="all">{t('كل الحالات', 'All Statuses')}</option>
-                      {Object.entries(STATUS_META).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {lang === 'ar' ? v.ar : v.en}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => openBookAppointment({ date: calendarDate })}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-sm shrink-0"
-                >
-                  <CalendarPlus className="w-4 h-4" />
-                  <span>{t('+ حجز موعد جديد', '+ Book Appointment')}</span>
-                </button>
+                </div>
               </div>
 
               {/* ========================================================= */}
-              {/* VIEW 1: DAILY SCHEDULE (CLEAR 12H TIME + DAY + REASON)    */}
+              {/* VIEW 1: DAILY SCHEDULE (GREEN = DENTAL, PURPLE = BEAUTY)  */}
               {/* ========================================================= */}
               {calendarView === 'daily' && (() => {
                 const dayApts = clinicAppointments
-                  .filter((a) => a.date === calendarDate)
+                  .filter((a) => a.date === calendarDate && matchesAptDeptFilter(a))
                   .sort((a, b) => a.time.localeCompare(b.time));
 
                 return (
@@ -5399,20 +5702,28 @@ I would like to activate/renew my clinic subscription via SuperQi:
                         {dayApts.map((apt) => {
                           const pt = patientMap[apt.patientId];
                           const st = STATUS_META[apt.status] || STATUS_META.scheduled;
-                          const isBeautyPt = pt && normalizeClinicalChart(pt.clinicalChart).department === 'beauty';
+                          const isBeautyPt = isBeautyAppointment(pt, apt);
 
                           return (
                             <div
                               key={apt.id}
-                              className="p-4 rounded-2xl border border-slate-200 hover:border-teal-300 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/40"
+                              className={`p-4 rounded-2xl border-2 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                isBeautyPt
+                                  ? 'bg-purple-50/85 border-purple-300 hover:border-purple-500'
+                                  : 'bg-emerald-50/75 border-emerald-300 hover:border-emerald-500'
+                              }`}
                             >
                               <div className="flex items-start gap-3.5">
-                                {/* Big Clear Time Box */}
-                                <div className="px-3 py-2 rounded-xl bg-[#0f2942] text-white text-center min-w-[88px] shrink-0 shadow-sm">
+                                {/* Big Clear Colored Time Box (Green = Dental, Purple = Beauty) */}
+                                <div
+                                  className={`px-3 py-2 rounded-xl text-white text-center min-w-[90px] shrink-0 shadow-sm ${
+                                    isBeautyPt ? 'bg-purple-700' : 'bg-emerald-700'
+                                  }`}
+                                >
                                   <p className="text-xs sm:text-sm font-extrabold" dir="ltr">
                                     {formatTime12h(apt.time, lang)}
                                   </p>
-                                  <p className="text-[10px] text-teal-200 mt-0.5">
+                                  <p className={`text-[10px] mt-0.5 ${isBeautyPt ? 'text-purple-100' : 'text-emerald-100'}`}>
                                     {apt.duration} {t('دقيقة', 'min')}
                                   </p>
                                 </div>
@@ -5422,31 +5733,32 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                     <button
                                       type="button"
                                       onClick={() => pt && setSelectedPatientId(pt.id)}
-                                      className="font-extrabold text-sm sm:text-base text-slate-900 hover:text-teal-700 hover:underline text-right break-words" style={{ color: '#0f2942' }}
+                                      className="font-extrabold text-sm sm:text-base text-slate-900 hover:underline text-right break-words"
+                                      style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
                                     >
                                       {pt?.fullName || '—'}
                                     </button>
                                     {isBeautyPt ? (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200">
-                                        💆‍♀️ {t('تجميل', 'Beauty')}
+                                      <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-purple-200/80 text-purple-950 border border-purple-400">
+                                        💆‍♀️ {t('تجميل وليزر', 'Beauty')}
                                       </span>
                                     ) : (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200">
-                                        🦷 {t('أسنان', 'Dental')}
+                                      <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-200/80 text-emerald-950 border border-emerald-400">
+                                        🦷 {t('طب أسنان', 'Dental')}
                                       </span>
                                     )}
                                     {pt?.phone && (
-                                      <span className="text-xs text-slate-500 font-mono" dir="ltr">
+                                      <span className="text-xs text-slate-600 font-mono" dir="ltr">
                                         {pt.phone}
                                       </span>
                                     )}
                                   </div>
 
-                                  <p className="text-xs font-bold text-teal-800">
+                                  <p className={`text-xs font-extrabold ${isBeautyPt ? 'text-purple-900' : 'text-emerald-900'}`}>
                                     {t('الإجراء / السبب:', 'Treatment:')}{' '}
-                                    <span className="text-slate-800">{apt.type}</span>
+                                    <span>{apt.type}</span>
                                   </p>
-                                  {apt.notes && <p className="text-xs text-slate-500">{apt.notes}</p>}
+                                  {apt.notes && <p className="text-xs text-slate-600">{apt.notes}</p>}
                                 </div>
                               </div>
 
@@ -5477,7 +5789,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                 <button
                                   type="button"
                                   onClick={() => openTransferAppointment(apt, 'move')}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold"
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold"
                                   title={t('نقل الموعد ليوم آخر أو حجز موعد جديد للمريض', 'Transfer to another day or book next session')}
                                 >
                                   <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -5486,7 +5798,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                 <button
                                   type="button"
                                   onClick={() => openBookAppointment(apt)}
-                                  className="p-1.5 text-slate-500 hover:bg-slate-200 rounded-lg"
+                                  className="p-1.5 bg-white/80 text-slate-600 hover:bg-white rounded-lg border border-slate-200"
                                   title={t('تعديل الموعد', 'Edit')}
                                 >
                                   <Edit3 className="w-4 h-4" />
@@ -5494,7 +5806,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteAppointment(apt.id)}
-                                  className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                                  className="p-1.5 bg-white/80 text-rose-600 hover:bg-rose-50 rounded-lg border border-rose-200"
                                   title={t('حذف الموعد', 'Delete')}
                                 >
                                   <Trash2 className="w-4 h-4" />
@@ -5510,21 +5822,21 @@ I would like to activate/renew my clinic subscription via SuperQi:
               })()}
 
               {/* ========================================================= */}
-              {/* VIEW 2: WEEKLY VIEW (DRAG & DROP + 1-TAP TRANSFER + WA)   */}
+              {/* VIEW 2: WEEKLY VIEW (GREEN = DENTAL, PURPLE = BEAUTY)     */}
               {/* ========================================================= */}
               {calendarView === 'weekly' && (
                 <div className="space-y-2">
                   <p className="text-[11px] text-slate-500 px-1">
                     💡{' '}
                     {t(
-                      'لنقل مريض إلى يوم آخر: اضغط زر (نقل) على بطاقة الموعد (أو اسحب البطاقة بالماوس وأفلتها في اليوم الجديد).',
-                      'To transfer a patient to another day: tap "Move" on any card (or drag & drop the card onto another day column).'
+                      'الأخضر = مريض أسنان • البنفسجي = مراجع تجميل وليزر. لنقل الموعد ليوم آخر اضغط (نقل) أو اسحب البطاقة لليوم الجديد.',
+                      'Green = Dental • Purple = Beauty & Laser. Tap "Move" or drag & drop any card to another day.'
                     )}
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
                     {weekDays.map((day) => {
                       const dayApts = clinicAppointments
-                        .filter((a) => a.date === day)
+                        .filter((a) => a.date === day && matchesAptDeptFilter(a))
                         .sort((a, b) => a.time.localeCompare(b.time));
                       const isToday = day === todayStr;
                       return (
@@ -5570,6 +5882,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               {dayApts.map((apt) => {
                                 const pt = patientMap[apt.patientId];
                                 const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                                const isBeautyPt = isBeautyAppointment(pt, apt);
                                 return (
                                   <div
                                     key={apt.id}
@@ -5577,20 +5890,39 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                     onDragStart={() => setDraggedAptId(apt.id)}
                                     onDragEnd={() => setDraggedAptId(null)}
                                     onClick={() => openBookAppointment(apt)}
-                                    className="p-2.5 rounded-xl bg-slate-50 hover:bg-teal-50/60 border border-slate-200 cursor-pointer text-xs space-y-1 transition"
+                                    className={`p-2.5 rounded-xl border-2 cursor-pointer text-xs space-y-1 transition shadow-sm ${
+                                      isBeautyPt
+                                        ? 'bg-purple-50/90 hover:bg-purple-100/80 border-purple-300'
+                                        : 'bg-emerald-50/85 hover:bg-emerald-100/80 border-emerald-300'
+                                    }`}
                                   >
                                     <div className="flex items-center justify-between gap-1">
-                                      <span className="font-extrabold text-[#0f2942] bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[11px]" dir="ltr">
+                                      <span
+                                        className={`font-extrabold text-white px-1.5 py-0.5 rounded text-[10px] ${
+                                          isBeautyPt ? 'bg-purple-700' : 'bg-emerald-700'
+                                        }`}
+                                        dir="ltr"
+                                      >
                                         {formatTime12h(apt.time, lang)}
                                       </span>
                                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${st.cls}`}>
                                         {lang === 'ar' ? st.ar : st.en}
                                       </span>
                                     </div>
-                                    <p className="font-bold text-slate-900 truncate" style={{ color: '#0f2942' }}>
+                                    <p
+                                      className="font-extrabold truncate"
+                                      style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
+                                    >
+                                      {isBeautyPt ? '💆‍♀️ ' : '🦷 '}
                                       {pt?.fullName || '—'}
                                     </p>
-                                    <p className="text-[11px] text-teal-800 font-medium truncate">{apt.type}</p>
+                                    <p
+                                      className={`text-[11px] font-bold truncate ${
+                                        isBeautyPt ? 'text-purple-800' : 'text-emerald-800'
+                                      }`}
+                                    >
+                                      {apt.type}
+                                    </p>
 
                                     <div className="grid grid-cols-2 gap-1 pt-1">
                                       <button
@@ -5599,7 +5931,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                           e.stopPropagation();
                                           openTransferAppointment(apt, 'move');
                                         }}
-                                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold border border-indigo-200"
+                                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-white/90 hover:bg-white text-indigo-700 text-[10px] font-bold border border-indigo-200"
                                         title={t('نقل ليوم آخر أو جلسة جديدة', 'Transfer to another day')}
                                       >
                                         <ArrowRightLeft className="w-3 h-3 shrink-0" />
@@ -5613,7 +5945,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                             e.stopPropagation();
                                             openWhatsAppReminder(pt, apt, 'appointment');
                                           }}
-                                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold border border-emerald-200"
+                                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-white/90 hover:bg-white text-emerald-700 text-[10px] font-bold border border-emerald-300"
                                         >
                                           <MessageCircle className="w-3 h-3 shrink-0" />
                                           <span>{t('واتساب', 'WA')}</span>
@@ -5633,7 +5965,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
               )}
 
               {/* ========================================================= */}
-              {/* VIEW 3: NEW MONTHLY CALENDAR GRID + SELECTED DAY DETAILS  */}
+              {/* VIEW 3: MONTHLY CALENDAR GRID (GREEN vs PURPLE PILLS)     */}
               {/* ========================================================= */}
               {calendarView === 'monthly' && (() => {
                 const weekHeaderAr = ['السبت', 'الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
@@ -5641,7 +5973,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                 const headers = lang === 'ar' ? weekHeaderAr : weekHeaderEn;
 
                 const selectedDayApts = clinicAppointments
-                  .filter((a) => a.date === calendarDate)
+                  .filter((a) => a.date === calendarDate && matchesAptDeptFilter(a))
                   .sort((a, b) => a.time.localeCompare(b.time));
 
                 return (
@@ -5660,11 +5992,13 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       <div className="grid grid-cols-7 gap-1.5">
                         {monthGridData.cells.map((cell, idx) => {
                           if (!cell) {
-                            return <div key={`empty_${idx}`} className="min-h-[82px] sm:min-h-[108px] rounded-xl bg-slate-50/50" />;
+                            return <div key={`empty_${idx}`} className="min-h-[84px] sm:min-h-[112px] rounded-xl bg-slate-50/50" />;
                           }
                           const dayApts = clinicAppointments
-                            .filter((a) => a.date === cell.dateStr && a.status !== 'cancelled')
+                            .filter((a) => a.date === cell.dateStr && a.status !== 'cancelled' && matchesAptDeptFilter(a))
                             .sort((a, b) => a.time.localeCompare(b.time));
+                          const dentalDayCount = dayApts.filter((a) => !isBeautyAppointment(patientMap[a.patientId], a)).length;
+                          const beautyDayCount = dayApts.length - dentalDayCount;
                           const isToday = cell.dateStr === todayStr;
                           const isSelected = cell.dateStr === calendarDate;
 
@@ -5682,17 +6016,17 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                   openTransferAppointment(draggedApt, 'move', cell.dateStr);
                                 }
                               }}
-                              className={`min-h-[82px] sm:min-h-[108px] rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between cursor-pointer transition ${
+                              className={`min-h-[84px] sm:min-h-[112px] rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between cursor-pointer transition ${
                                 isSelected
-                                  ? 'border-[#0f2942] ring-2 ring-[#0f2942]/20 bg-teal-50/30'
+                                  ? 'border-[#0f2942] ring-2 ring-[#0f2942]/20 bg-slate-50'
                                   : isToday
                                   ? 'border-teal-500 bg-teal-50/20'
                                   : 'border-slate-200 hover:border-teal-300 bg-white'
                               }`}
                             >
-                              <div className="flex items-center justify-between">
+                              <div className="flex items-center justify-between gap-0.5">
                                 <span
-                                  className={`w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center ${
+                                  className={`w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 ${
                                     isToday
                                       ? 'bg-teal-600 text-white'
                                       : isSelected
@@ -5703,17 +6037,32 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                   {cell.dayNum}
                                 </span>
 
-                                {dayApts.length > 0 && (
-                                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-teal-100 text-teal-800">
-                                    {dayApts.length}
-                                  </span>
-                                )}
+                                {/* Green Count Badge (Dental) + Purple Count Badge (Beauty) */}
+                                <div className="flex items-center gap-0.5">
+                                  {dentalDayCount > 0 && (
+                                    <span
+                                      className="text-[9px] sm:text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-600 text-white"
+                                      title={t(`مواعيد أسنان: ${dentalDayCount}`, `Dental: ${dentalDayCount}`)}
+                                    >
+                                      {dentalDayCount}
+                                    </span>
+                                  )}
+                                  {beautyDayCount > 0 && (
+                                    <span
+                                      className="text-[9px] sm:text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-purple-600 text-white"
+                                      title={t(`مواعيد تجميل: ${beautyDayCount}`, `Beauty: ${beautyDayCount}`)}
+                                    >
+                                      {beautyDayCount}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
 
-                              {/* Preview up to 2 patient appointments directly inside the month cell */}
+                              {/* Preview up to 2 patient appointments directly inside the month cell (Green vs Purple) */}
                               <div className="space-y-1 mt-1 overflow-hidden">
                                 {dayApts.slice(0, 2).map((apt) => {
                                   const pt = patientMap[apt.patientId];
+                                  const isBeautyPt = isBeautyAppointment(pt, apt);
                                   return (
                                     <div
                                       key={apt.id}
@@ -5727,20 +6076,32 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                         e.stopPropagation();
                                         setCalendarDate(cell.dateStr);
                                       }}
-                                      className="px-1 py-0.5 rounded bg-slate-100 text-[9px] sm:text-[10px] leading-tight text-slate-900 font-bold border border-slate-200 overflow-hidden"
+                                      className={`px-1 py-0.5 rounded text-[9px] sm:text-[10px] leading-tight font-bold border overflow-hidden ${
+                                        isBeautyPt
+                                          ? 'bg-purple-100 text-purple-950 border-purple-300'
+                                          : 'bg-emerald-100 text-emerald-950 border-emerald-300'
+                                      }`}
                                       title={`${formatTime12h(apt.time, lang)} - ${pt?.fullName || ''} (${apt.type})`}
                                     >
-                                      <span className="block sm:inline font-extrabold text-teal-700" dir="ltr">
+                                      <span
+                                        className={`block sm:inline font-extrabold ${
+                                          isBeautyPt ? 'text-purple-800' : 'text-emerald-800'
+                                        }`}
+                                        dir="ltr"
+                                      >
                                         {apt.time}
                                       </span>{' '}
-                                      <span className="block sm:inline truncate" style={{ color: '#0f2942' }}>
+                                      <span
+                                        className="block sm:inline truncate"
+                                        style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
+                                      >
                                         {pt?.fullName || '—'}
                                       </span>
                                     </div>
                                   );
                                 })}
                                 {dayApts.length > 2 && (
-                                  <p className="text-[10px] font-bold text-teal-700 text-center">
+                                  <p className="text-[10px] font-bold text-slate-600 text-center">
                                     +{dayApts.length - 2} {t('أخرى', 'more')}
                                   </p>
                                 )}
@@ -5751,7 +6112,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       </div>
                     </div>
 
-                    {/* Selected Day Drawer Below Month Grid so Dentist Sees Full Times, Reasons & WhatsApp */}
+                    {/* Selected Day Drawer Below Month Grid (Green = Dental, Purple = Beauty) */}
                     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                         <div>
@@ -5779,25 +6140,55 @@ I would like to activate/renew my clinic subscription via SuperQi:
                           {selectedDayApts.map((apt) => {
                             const pt = patientMap[apt.patientId];
                             const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                            const isBeautyPt = isBeautyAppointment(pt, apt);
                             return (
                               <div
                                 key={apt.id}
-                                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                                className={`p-3.5 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                                  isBeautyPt
+                                    ? 'bg-purple-50/85 border-purple-300'
+                                    : 'bg-emerald-50/80 border-emerald-300'
+                                }`}
                               >
                                 <div className="flex items-start gap-3 min-w-0 flex-1">
-                                  <span className="px-2.5 py-1.5 rounded-lg bg-[#0f2942] text-white text-xs font-extrabold shrink-0" dir="ltr">
+                                  <span
+                                    className={`px-2.5 py-1.5 rounded-lg text-white text-xs font-extrabold shrink-0 shadow-sm ${
+                                      isBeautyPt ? 'bg-purple-700' : 'bg-emerald-700'
+                                    }`}
+                                    dir="ltr"
+                                  >
                                     {formatTime12h(apt.time, lang)}
                                   </span>
                                   <div className="min-w-0 flex-1">
-                                    <p className="font-extrabold text-sm text-slate-900 break-words" style={{ color: '#0f2942' }}>
-                                      {pt?.fullName || '—'}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p
+                                        className="font-extrabold text-sm break-words"
+                                        style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
+                                      >
+                                        {pt?.fullName || '—'}
+                                      </p>
+                                      <span
+                                        className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                          isBeautyPt
+                                            ? 'bg-purple-200/80 text-purple-950 border-purple-400'
+                                            : 'bg-emerald-200/80 text-emerald-950 border-emerald-400'
+                                        }`}
+                                      >
+                                        {isBeautyPt ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
+                                      </span>
+                                    </div>
                                     {pt?.phone && (
-                                      <p className="text-[11px] text-slate-500 font-mono" dir="ltr">
+                                      <p className="text-[11px] text-slate-600 font-mono" dir="ltr">
                                         {pt.phone}
                                       </p>
                                     )}
-                                    <p className="text-xs text-teal-800 font-bold break-words mt-0.5">{apt.type}</p>
+                                    <p
+                                      className={`text-xs font-extrabold break-words mt-0.5 ${
+                                        isBeautyPt ? 'text-purple-900' : 'text-emerald-900'
+                                      }`}
+                                    >
+                                      {apt.type}
+                                    </p>
                                   </div>
                                 </div>
 
@@ -5818,7 +6209,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                   <button
                                     type="button"
                                     onClick={() => openTransferAppointment(apt, 'move')}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
                                     title={t('نقل ليوم آخر أو حجز جلسة جديدة', 'Transfer to another day')}
                                   >
                                     <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -5843,7 +6234,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
               })()}
 
               {/* ========================================================= */}
-              {/* VIEW 4: EACH PATIENT'S APPOINTMENTS (DAYS, TIMES, REASON) */}
+              {/* VIEW 4: EACH PATIENT'S APPOINTMENTS (GREEN vs PURPLE)     */}
               {/* ========================================================= */}
               {calendarView === 'patients_schedule' && (() => {
                 const q = normalizeDigits(aptSearch).trim().toLowerCase();
@@ -5851,7 +6242,9 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   .map((pt) => ({
                     patient: pt,
                     apts: (patientScheduleMap[pt.id]?.all || []).filter(
-                      (a) => aptStatusFilter === 'all' || a.status === aptStatusFilter
+                      (a) =>
+                        matchesAptDeptFilter(a) &&
+                        (aptStatusFilter === 'all' || a.status === aptStatusFilter)
                     ),
                   }))
                   .filter((item) => {
@@ -5868,7 +6261,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
                     <div>
                       <h3 className="font-extrabold text-base text-[#0f2942]">
-                        {t('جدول مواعيد كل مريض (الأيام والأوقات وسبب كل زيارة)', 'Each Patient’s Appointments (Days, Times & Reason)')}
+                        {t('جدول مواعيد كل مريض (الأخضر للأسنان • البنفسجي للتجميل)', 'Each Patient’s Appointments (Green = Dental • Purple = Beauty)')}
                       </h3>
                       <p className="text-xs text-slate-500">
                         {t('يعرض كل مريض وجميع أيام وأوقات مواعيده المسجلة بوضوح في بطاقة واحدة.', 'Shows every scheduled patient with all of their appointment days, times, and treatments.')}
@@ -5881,82 +6274,124 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       </p>
                     ) : (
                       <div className="space-y-3">
-                        {patientsWithApts.map(({ patient: pt, apts }) => (
-                          <div key={pt.id} className="p-4 rounded-2xl border border-slate-200 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                              <div className="flex items-center gap-2">
-                                <h4 className="font-extrabold text-sm sm:text-base text-slate-900 break-words" style={{ color: '#0f2942' }}>{pt.fullName}</h4>
-                                <span className="text-xs text-slate-500 font-mono" dir="ltr">
-                                  ({pt.phone})
-                                </span>
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
-                                  {apts.length} {t('مواعيد', 'appts')}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => openBookAppointment({ patientId: pt.id })}
-                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>{t('+ موعد جديد للمريض', '+ New Appt')}</span>
-                              </button>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              {apts.map((apt) => {
-                                const st = STATUS_META[apt.status] || STATUS_META.scheduled;
-                                return (
-                                  <div
-                                    key={apt.id}
-                                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                        {patientsWithApts.map(({ patient: pt, apts }) => {
+                          const isBeautyPt = isBeautyAppointment(pt, apts[0]);
+                          return (
+                            <div
+                              key={pt.id}
+                              className={`p-4 rounded-2xl border-2 space-y-3 ${
+                                isBeautyPt
+                                  ? 'bg-purple-50/40 border-purple-300'
+                                  : 'bg-emerald-50/40 border-emerald-300'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h4
+                                    className="font-extrabold text-sm sm:text-base break-words"
+                                    style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
                                   >
-                                    <div className="space-y-0.5 min-w-0">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="px-2 py-0.5 rounded bg-[#0f2942] text-white text-[11px] font-extrabold" dir="ltr">
-                                          {formatTime12h(apt.time, lang)}
-                                        </span>
-                                        <span className="text-xs font-bold text-[#0f2942]">
-                                          {formatReadableDayDate(apt.date, lang, todayStr)}
-                                        </span>
-                                      </div>
-                                      <p className="text-xs font-bold text-teal-800 truncate">{apt.type}</p>
-                                    </div>
+                                    {pt.fullName}
+                                  </h4>
+                                  <span
+                                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                                      isBeautyPt
+                                        ? 'bg-purple-200/80 text-purple-950 border-purple-400'
+                                        : 'bg-emerald-200/80 text-emerald-950 border-emerald-400'
+                                    }`}
+                                  >
+                                    {isBeautyPt ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
+                                  </span>
+                                  <span className="text-xs text-slate-600 font-mono" dir="ltr">
+                                    ({pt.phone})
+                                  </span>
+                                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200">
+                                    {apts.length} {t('مواعيد', 'appts')}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openBookAppointment({ patientId: pt.id })}
+                                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-white text-xs font-bold ${
+                                    isBeautyPt ? 'bg-purple-600 hover:bg-purple-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>{t('+ موعد جديد للمريض', '+ New Appt')}</span>
+                                </button>
+                              </div>
 
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${st.cls}`}>
-                                        {lang === 'ar' ? st.ar : st.en}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => openWhatsAppReminder(pt, apt, 'appointment')}
-                                        className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
-                                        title={t('واتساب', 'WhatsApp')}
-                                      >
-                                        <MessageCircle className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => openTransferAppointment(apt, 'move')}
-                                        className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700"
-                                        title={t('نقل ليوم آخر', 'Transfer to another day')}
-                                      >
-                                        <ArrowRightLeft className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => openBookAppointment(apt)}
-                                        className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600"
-                                      >
-                                        <Edit3 className="w-3.5 h-3.5" />
-                                      </button>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {apts.map((apt) => {
+                                  const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                                  const aptBeauty = isBeautyAppointment(pt, apt);
+                                  return (
+                                    <div
+                                      key={apt.id}
+                                      className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                                        aptBeauty
+                                          ? 'bg-purple-100/60 border-purple-300'
+                                          : 'bg-emerald-100/60 border-emerald-300'
+                                      }`}
+                                    >
+                                      <div className="space-y-0.5 min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span
+                                            className={`px-2 py-0.5 rounded text-white text-[11px] font-extrabold ${
+                                              aptBeauty ? 'bg-purple-700' : 'bg-emerald-700'
+                                            }`}
+                                            dir="ltr"
+                                          >
+                                            {formatTime12h(apt.time, lang)}
+                                          </span>
+                                          <span className="text-xs font-bold text-[#0f2942]">
+                                            {formatReadableDayDate(apt.date, lang, todayStr)}
+                                          </span>
+                                        </div>
+                                        <p
+                                          className={`text-xs font-extrabold truncate ${
+                                            aptBeauty ? 'text-purple-900' : 'text-emerald-900'
+                                          }`}
+                                        >
+                                          {apt.type}
+                                        </p>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${st.cls}`}>
+                                          {lang === 'ar' ? st.ar : st.en}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => openWhatsAppReminder(pt, apt, 'appointment')}
+                                          className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                                          title={t('واتساب', 'WhatsApp')}
+                                        >
+                                          <MessageCircle className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openTransferAppointment(apt, 'move')}
+                                          className="p-1.5 rounded-lg bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700"
+                                          title={t('نقل ليوم آخر', 'Transfer to another day')}
+                                        >
+                                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openBookAppointment(apt)}
+                                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -5976,23 +6411,51 @@ I would like to activate/renew my clinic subscription via SuperQi:
                     filteredAppointments.map((apt) => {
                       const pt = patientMap[apt.patientId];
                       const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                      const isBeautyPt = isBeautyAppointment(pt, apt);
                       return (
                         <div
                           key={apt.id}
-                          className="p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-teal-300 transition"
+                          className={`p-3.5 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                            isBeautyPt
+                              ? 'bg-purple-50/85 border-purple-300 hover:border-purple-500'
+                              : 'bg-emerald-50/75 border-emerald-300 hover:border-emerald-500'
+                          }`}
                         >
                           <div className="flex items-start gap-3">
-                            <div className="px-3 py-1.5 rounded-xl bg-[#0f2942] text-white text-xs font-extrabold text-center shrink-0" dir="ltr">
+                            <div
+                              className={`px-3 py-1.5 rounded-xl text-white text-xs font-extrabold text-center shrink-0 shadow-sm ${
+                                isBeautyPt ? 'bg-purple-700' : 'bg-emerald-700'
+                              }`}
+                              dir="ltr"
+                            >
                               {formatTime12h(apt.time, lang)}
                             </div>
                             <div>
-                              <p className="font-extrabold text-sm text-[#0f2942]">
-                                {pt?.fullName || '—'}{' '}
-                                <span className="text-xs font-bold text-teal-700">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p
+                                  className="font-extrabold text-sm"
+                                  style={{ color: isBeautyPt ? '#581c87' : '#064e3b' }}
+                                >
+                                  {pt?.fullName || '—'}
+                                </p>
+                                <span
+                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                    isBeautyPt
+                                      ? 'bg-purple-200/80 text-purple-950 border-purple-400'
+                                      : 'bg-emerald-200/80 text-emerald-950 border-emerald-400'
+                                  }`}
+                                >
+                                  {isBeautyPt ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
+                                </span>
+                                <span className="text-xs font-bold text-slate-700">
                                   • {formatReadableDayDate(apt.date, lang, todayStr)}
                                 </span>
-                              </p>
-                              <p className="text-xs font-semibold text-slate-600 mt-0.5">
+                              </div>
+                              <p
+                                className={`text-xs font-bold mt-0.5 ${
+                                  isBeautyPt ? 'text-purple-900' : 'text-emerald-900'
+                                }`}
+                              >
                                 {t('الإجراء:', 'For:')} {apt.type} ({apt.duration} {t('دقيقة', 'min')})
                               </p>
                             </div>
@@ -6013,7 +6476,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             <button
                               type="button"
                               onClick={() => openTransferAppointment(apt, 'move')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold border border-indigo-200"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-200"
                             >
                               <ArrowRightLeft className="w-3.5 h-3.5" />
                               {t('نقل ليوم آخر', 'Transfer Day')}
@@ -6022,7 +6485,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               <button
                                 type="button"
                                 onClick={() => openWhatsAppReminder(pt, apt, 'appointment')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
                               >
                                 <MessageCircle className="w-3.5 h-3.5" />
                                 {t('واتساب', 'WhatsApp')}
@@ -6031,7 +6494,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             <button
                               type="button"
                               onClick={() => openBookAppointment(apt)}
-                              className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                              className="p-1.5 bg-white text-slate-600 hover:bg-slate-100 rounded-lg border border-slate-200"
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
@@ -7393,42 +7856,46 @@ I would like to activate/renew my clinic subscription via SuperQi:
               )}
             </div>
 
-            {/* IQD Financial Box */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-              <p className="text-xs font-bold text-[#0f2942]">
-                {t('الحساب المالي للعلاج (بالدينار العراقي IQD)', 'Treatment Financials (IQD)')}
-              </p>
+            {/* IQD Financial Box (Zero-Free Tap Buttons +25,000 / +50,000 + ',000' Short Input) */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-[#0f2942]">
+                  {t('الحساب المالي السريع (اضغط +25,000 أو +50,000 بدون قلق من الأصفار)', 'Quick IQD Builder (Tap +25,000 / +50,000 — No Zero Mistakes)')}
+                </p>
+                {parseIQDNumber(patientModal.data.totalAmount) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPatientModal({
+                        ...patientModal,
+                        data: { ...patientModal.data, paidAmount: String(parseIQDNumber(patientModal.data.totalAmount)) },
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[11px] font-extrabold"
+                  >
+                    ✓ {t('مدفوع بالكامل', 'Paid in Full')}
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t('المبلغ الكلي للعلاج (د.ع)', 'Total Amount (IQD)')}
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder="250000"
-                    value={patientModal.data.totalAmount}
-                    onChange={(e) =>
-                      setPatientModal({ ...patientModal, data: { ...patientModal.data, totalAmount: e.target.value } })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t('المبلغ المدفوع (د.ع)', 'Paid Amount (IQD)')}
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder="100000"
-                    value={patientModal.data.paidAmount}
-                    onChange={(e) =>
-                      setPatientModal({ ...patientModal, data: { ...patientModal.data, paidAmount: e.target.value } })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                  />
-                </div>
+                <SmartIQDInput
+                  label={t('المبلغ الكلي للعلاج', 'Total Cost')}
+                  value={patientModal.data.totalAmount}
+                  onChange={(val) =>
+                    setPatientModal({ ...patientModal, data: { ...patientModal.data, totalAmount: val } })
+                  }
+                  accent={patientModal.data.department === 'beauty' ? 'purple' : 'navy'}
+                  lang={lang}
+                />
+                <SmartIQDInput
+                  label={t('المبلغ المدفوع (الواصل)', 'Paid Amount')}
+                  value={patientModal.data.paidAmount}
+                  onChange={(val) =>
+                    setPatientModal({ ...patientModal, data: { ...patientModal.data, paidAmount: val } })
+                  }
+                  accent="emerald"
+                  lang={lang}
+                />
               </div>
             </div>
 
@@ -8829,8 +9296,8 @@ ${snippet}` : snippet,
               {patientDetailTab === 'payments' && (
                 <div className="space-y-4">
                   {(() => {
-                    const draftTotalNum = Math.max(0, Number(normalizeDigits(financialEditDraft.totalAmount)) || 0);
-                    const draftPaidNum = Math.max(0, Number(normalizeDigits(financialEditDraft.paidAmount)) || 0);
+                    const draftTotalNum = parseIQDNumber(financialEditDraft.totalAmount);
+                    const draftPaidNum = parseIQDNumber(financialEditDraft.paidAmount);
                     const draftRemainingNum = Math.max(0, draftTotalNum - draftPaidNum);
 
                     return (
@@ -8889,45 +9356,31 @@ ${snippet}` : snippet,
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                              <label className="block text-xs font-bold text-slate-700 mb-1">
-                                {t('المبلغ الكلي للعلاج (Total IQD)', 'Total Treatment Amount (IQD)')}
-                              </label>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                dir="ltr"
-                                placeholder="250000"
-                                value={financialEditDraft.totalAmount}
-                                onChange={(e) =>
-                                  setFinancialEditDraft((prev) => ({
-                                    ...prev,
-                                    totalAmount: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:outline-none text-sm font-extrabold text-[#0f2942] bg-slate-50/50"
-                              />
-                            </div>
+                            <SmartIQDInput
+                              label={t('المبلغ الكلي للعلاج (اضغط +50,000 أو +25,000)', 'Total Treatment Cost')}
+                              value={financialEditDraft.totalAmount}
+                              onChange={(val) =>
+                                setFinancialEditDraft((prev) => ({
+                                  ...prev,
+                                  totalAmount: val,
+                                }))
+                              }
+                              accent={clinicalDraft.department === 'beauty' ? 'purple' : 'navy'}
+                              lang={lang}
+                            />
 
-                            <div>
-                              <label className="block text-xs font-bold text-emerald-800 mb-1">
-                                {t('المبلغ المدفوع حتى الآن (Paid IQD)', 'Paid Amount So Far (IQD)')}
-                              </label>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                dir="ltr"
-                                placeholder="100000"
-                                value={financialEditDraft.paidAmount}
-                                onChange={(e) =>
-                                  setFinancialEditDraft((prev) => ({
-                                    ...prev,
-                                    paidAmount: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-300 focus:border-emerald-600 focus:outline-none text-sm font-extrabold text-emerald-800 bg-emerald-50/30"
-                              />
-                            </div>
+                            <SmartIQDInput
+                              label={t('المبلغ المدفوع حتى الآن (الواصل)', 'Paid Amount So Far')}
+                              value={financialEditDraft.paidAmount}
+                              onChange={(val) =>
+                                setFinancialEditDraft((prev) => ({
+                                  ...prev,
+                                  paidAmount: val,
+                                }))
+                              }
+                              accent="emerald"
+                              lang={lang}
+                            />
                           </div>
 
                           <div className="flex justify-end">
@@ -8945,28 +9398,31 @@ ${snippet}` : snippet,
                         </div>
 
                         {/* BOX 2: QUICK ADD NEW INSTALLMENT ON TOP OF PAID */}
-                        <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-2.5">
-                          <p className="text-xs font-extrabold text-emerald-950">
-                            {t('أو إضافة دفعة قسط جديدة فوق المدفوع الحالي:', 'Or Add a New Installment Payment on Top of Paid:')}
-                          </p>
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              dir="ltr"
-                              placeholder={t('مبلغ الدفعة الجديدة (مثال: 50000)', 'New payment IQD (e.g. 50000)')}
-                              value={paymentAddAmount}
-                              onChange={(e) => setPaymentAddAmount(e.target.value)}
-                              className="flex-1 px-3.5 py-2 rounded-xl border border-emerald-300 text-xs font-bold bg-white"
-                            />
+                        <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-extrabold text-emerald-950">
+                              {t('إضافة دفعة قسط جديدة فوق المدفوع الحالي:', 'Add New Installment Payment on Top of Paid:')}
+                            </p>
                             <button
                               type="button"
+                              disabled={parseIQDNumber(paymentAddAmount) === 0}
                               onClick={() => handleRecordInstallment(selectedPatient)}
-                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 shadow-sm"
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0 shadow-sm"
                             >
-                              {t('+ إضافة دفعة للمدفوع', '+ Add Installment')}
+                              {t(
+                                `+ تسجيل وإضافة الدفعة (${formatIQD(paymentAddAmount, lang)})`,
+                                `+ Record Installment (${formatIQD(paymentAddAmount, lang)})`
+                              )}
                             </button>
                           </div>
+                          <SmartIQDInput
+                            label={t('اختر مقدار الدفعة الجديدة بالضغط على الأزرار:', 'Tap buttons to build new payment:')}
+                            value={paymentAddAmount}
+                            onChange={(val) => setPaymentAddAmount(val)}
+                            accent="emerald"
+                            lang={lang}
+                            compact={true}
+                          />
                         </div>
 
                         {/* BOX 3: EDITABLE GENERAL CLINICAL / FINANCIAL NOTES */}
@@ -9102,22 +9558,22 @@ ${snippet}` : snippet,
                     className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder={t('المبلغ الكلي (اختياري)', 'Total IQD (optional)')}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <SmartIQDInput
+                    label={t('المبلغ الكلي (اختياري)', 'Total Cost')}
                     value={quickPatientData.totalAmount}
-                    onChange={(e) => setQuickPatientData({ ...quickPatientData, totalAmount: e.target.value })}
-                    className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                    onChange={(val) => setQuickPatientData({ ...quickPatientData, totalAmount: val })}
+                    accent="navy"
+                    lang={lang}
+                    compact={true}
                   />
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder={t('المدفوع (اختياري)', 'Paid IQD (optional)')}
+                  <SmartIQDInput
+                    label={t('المدفوع (اختياري)', 'Paid Amount')}
                     value={quickPatientData.paidAmount}
-                    onChange={(e) => setQuickPatientData({ ...quickPatientData, paidAmount: e.target.value })}
-                    className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                    onChange={(val) => setQuickPatientData({ ...quickPatientData, paidAmount: val })}
+                    accent="emerald"
+                    lang={lang}
+                    compact={true}
                   />
                 </div>
               </div>
