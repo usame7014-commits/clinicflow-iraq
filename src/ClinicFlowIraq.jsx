@@ -41,6 +41,7 @@ import {
   Bot,
   Send,
   ExternalLink,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 // =====================================================================
@@ -2171,6 +2172,10 @@ export default function ClinicFlowIraq() {
   const [deleteConfirm, setDeleteConfirm] = useState(null);
 
   const [appointmentModal, setAppointmentModal] = useState(null);
+  const [aptPatientSearch, setAptPatientSearch] = useState('');
+  const [aptPatientDropdownOpen, setAptPatientDropdownOpen] = useState(false);
+  const [transferAptModal, setTransferAptModal] = useState(null);
+  const [draggedAptId, setDraggedAptId] = useState(null);
   const [quickNewPatient, setQuickNewPatient] = useState(false);
   const [quickPatientData, setQuickPatientData] = useState({
     fullName: '',
@@ -3382,6 +3387,10 @@ I would like to activate/renew my clinic subscription via SuperQi:
       notify('انتهى الاشتراك الحالي — يرجى التجديد عبر سوبر كي للمتابعة', 'Subscription expired — please renew via SuperQi', 'error');
       return;
     }
+    const prefilledPid = prefill.patientId || '';
+    const prefilledPt = prefilledPid ? patientMap[prefilledPid] : null;
+    setAptPatientSearch(prefilledPt ? prefilledPt.fullName : '');
+    setAptPatientDropdownOpen(!prefilledPid && clinicPatients.length > 0);
     setQuickNewPatient(clinicPatients.length === 0);
     setQuickPatientData({ fullName: '', phone: '', totalAmount: '', paidAmount: '' });
     setAppointmentModal({
@@ -3389,7 +3398,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
       overlapError: '',
       data: {
         id: prefill.id || null,
-        patientId: prefill.patientId || clinicPatients[0]?.id || '',
+        patientId: prefilledPid,
         date: prefill.date || calendarDate || todayStr,
         time: prefill.time || '10:00',
         duration: prefill.duration || currentClinic?.defaultDuration || 30,
@@ -3398,6 +3407,178 @@ I would like to activate/renew my clinic subscription via SuperQi:
         notes: prefill.notes || '',
       },
     });
+  };
+
+  // Open Quick Transfer / Next-Session Copy Modal from ANY calendar appointment card
+  const openTransferAppointment = (apt, defaultAction = 'move', suggestedDate = null) => {
+    if (!apt) return;
+    if (subscriptionMeta.isExpired) {
+      setActiveTab('billing');
+      notify('انتهى الاشتراك الحالي — يرجى التجديد عبر سوبر كي للمتابعة', 'Subscription expired — please renew via SuperQi', 'error');
+      return;
+    }
+    const targetDay = suggestedDate || addDaysStr(apt.date || todayStr, 1);
+    setTransferAptModal({
+      apt,
+      actionMode: defaultAction, // 'move' (transfer existing appt to another day) | 'copy' (keep today & book new appt on another day)
+      newDate: targetDay,
+      newTime: apt.time || '10:00',
+      newType: apt.type || 'مراجعة / جلسة قادمة',
+      newDuration: Number(apt.duration) || currentClinic?.defaultDuration || 30,
+      conflictError: '',
+    });
+  };
+
+  const handleConfirmTransferAppointment = async (e) => {
+    if (e) e.preventDefault();
+    if (!currentClinic || !transferAptModal) return;
+    const { apt, actionMode, newDate, newTime, newType, newDuration } = transferAptModal;
+    const pt = patientMap[apt.patientId];
+    const cleanType = (newType || apt.type || 'مراجعة').trim();
+
+    if (!newDate || !newTime || !cleanType) {
+      setTransferAptModal((prev) => ({
+        ...prev,
+        conflictError: t('يرجى تحديد اليوم الجديد والوقت ونوع الجلسة', 'Please choose target day, time, and reason'),
+      }));
+      return;
+    }
+
+    // Overlap check on target day
+    const startMin = timeToMinutes(newTime);
+    const endMin = startMin + (Number(newDuration) || 30);
+    const conflict = clinicAppointments.find((a) => {
+      if (actionMode === 'move' && a.id === apt.id) return false;
+      if (a.date !== newDate) return false;
+      if (a.status === 'cancelled' || a.status === 'missed') return false;
+      const aStart = timeToMinutes(a.time);
+      const aEnd = aStart + (Number(a.duration) || 30);
+      return startMin < aEnd && endMin > aStart;
+    });
+
+    if (conflict) {
+      const cName = patientMap[conflict.patientId]?.fullName || '';
+      setTransferAptModal((prev) => ({
+        ...prev,
+        conflictError: t(
+          `تعارض بالوقت يوم ${newDate} مع (${cName}) الساعة ${formatTime12h(conflict.time, 'ar')} — غيّر الساعة بالأعلى`,
+          `Time conflict on ${newDate} with (${cName}) at ${formatTime12h(conflict.time, 'en')} — adjust the time`
+        ),
+      }));
+      return;
+    }
+
+    setSavingBusy(true);
+    try {
+      if (actionMode === 'move') {
+        if (supabase && !isDemoMode) {
+          const { data: aRow, error: aErr } = await supabase
+            .from('appointments')
+            .update({
+              appointment_date: newDate,
+              appointment_time: newTime,
+              duration_minutes: Number(newDuration) || 30,
+              appointment_type: cleanType,
+              status: apt.status === 'cancelled' || apt.status === 'missed' ? 'scheduled' : apt.status,
+            })
+            .eq('id', apt.id)
+            .select('*')
+            .single();
+
+          if (aErr) {
+            setTransferAptModal((prev) => ({ ...prev, conflictError: aErr.message }));
+            return;
+          }
+          const mappedA = mapAptFromDb(aRow);
+          setStore((prev) => ({
+            ...prev,
+            appointments: prev.appointments.map((x) => (x.id === mappedA.id ? mappedA : x)),
+          }));
+        } else {
+          setStore((prev) => ({
+            ...prev,
+            appointments: prev.appointments.map((x) =>
+              x.id === apt.id
+                ? {
+                    ...x,
+                    date: newDate,
+                    time: newTime,
+                    duration: Number(newDuration) || 30,
+                    type: cleanType,
+                    status: x.status === 'cancelled' || x.status === 'missed' ? 'scheduled' : x.status,
+                  }
+                : x
+            ),
+          }));
+        }
+
+        await logActivity(
+          currentClinic.id,
+          `نقل موعد المريض ${pt?.fullName || ''} من ${apt.date} إلى ${newDate} الساعة ${newTime}`,
+          `Transferred ${pt?.fullName || ''} appointment from ${apt.date} to ${newDate} at ${newTime}`
+        );
+        notify(
+          `تم نقل موعد (${pt?.fullName || ''}) إلى ${formatReadableDayDate(newDate, 'ar', todayStr)} الساعة ${formatTime12h(newTime, 'ar')}`,
+          `Transferred (${pt?.fullName || ''}) to ${newDate} at ${formatTime12h(newTime, 'en')}`
+        );
+      } else {
+        // actionMode === 'copy': Keep original appointment AND create a brand-new appointment on newDate!
+        if (supabase && !isDemoMode) {
+          const { data: aRow, error: aErr } = await supabase
+            .from('appointments')
+            .insert({
+              clinic_id: currentClinic.id,
+              patient_id: apt.patientId,
+              appointment_date: newDate,
+              appointment_time: newTime,
+              duration_minutes: Number(newDuration) || 30,
+              appointment_type: cleanType,
+              status: 'scheduled',
+              notes: apt.notes || '',
+            })
+            .select('*')
+            .single();
+
+          if (aErr) {
+            setTransferAptModal((prev) => ({ ...prev, conflictError: aErr.message }));
+            return;
+          }
+          const mappedA = mapAptFromDb(aRow);
+          setStore((prev) => ({
+            ...prev,
+            appointments: [...prev.appointments.filter((x) => x.id !== mappedA.id), mappedA],
+          }));
+        } else {
+          const newCopyApt = {
+            id: 'apt_' + Date.now(),
+            clinicId: currentClinic.id,
+            patientId: apt.patientId,
+            date: newDate,
+            time: newTime,
+            duration: Number(newDuration) || 30,
+            type: cleanType,
+            status: 'scheduled',
+            notes: apt.notes || '',
+          };
+          setStore((prev) => ({ ...prev, appointments: [...prev.appointments, newCopyApt] }));
+        }
+
+        await logActivity(
+          currentClinic.id,
+          `حجز موعد جلسة جديدة للمريض ${pt?.fullName || ''} يوم ${newDate} الساعة ${newTime}`,
+          `Booked new follow-on appointment for ${pt?.fullName || ''} on ${newDate} at ${newTime}`
+        );
+        notify(
+          `تم تثبيت موعد جديد لـ (${pt?.fullName || ''}) يوم ${formatReadableDayDate(newDate, 'ar', todayStr)} الساعة ${formatTime12h(newTime, 'ar')}`,
+          `Booked new appointment for (${pt?.fullName || ''}) on ${newDate} at ${formatTime12h(newTime, 'en')}`
+        );
+      }
+
+      setCalendarDate(newDate);
+      setTransferAptModal(null);
+    } finally {
+      setSavingBusy(false);
+    }
   };
 
   const handleSaveAppointment = async (e) => {
@@ -4698,6 +4879,16 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                 ))}
                               </select>
 
+                              <button
+                                type="button"
+                                onClick={() => openTransferAppointment(apt, 'move')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-bold border border-indigo-200"
+                                title={t('نقل المريض ليوم آخر أو حجز جلسة قادمة', 'Transfer patient to another day or book next session')}
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                                <span>{t('نقل ليوم آخر', 'Transfer Day')}</span>
+                              </button>
+
                               {pt && (
                                 <button
                                   onClick={() => openWhatsAppReminder(pt, apt, 'appointment')}
@@ -5285,6 +5476,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
                                 <button
                                   type="button"
+                                  onClick={() => openTransferAppointment(apt, 'move')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold"
+                                  title={t('نقل الموعد ليوم آخر أو حجز موعد جديد للمريض', 'Transfer to another day or book next session')}
+                                >
+                                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                                  <span>{t('نقل ليوم آخر', 'Transfer Day')}</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => openBookAppointment(apt)}
                                   className="p-1.5 text-slate-500 hover:bg-slate-200 rounded-lg"
                                   title={t('تعديل الموعد', 'Edit')}
@@ -5310,85 +5510,125 @@ I would like to activate/renew my clinic subscription via SuperQi:
               })()}
 
               {/* ========================================================= */}
-              {/* VIEW 2: WEEKLY VIEW (DAY NAME + DATE + TIME + WHATSAPP)   */}
+              {/* VIEW 2: WEEKLY VIEW (DRAG & DROP + 1-TAP TRANSFER + WA)   */}
               {/* ========================================================= */}
               {calendarView === 'weekly' && (
-                <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
-                  {weekDays.map((day) => {
-                    const dayApts = clinicAppointments
-                      .filter((a) => a.date === day)
-                      .sort((a, b) => a.time.localeCompare(b.time));
-                    const isToday = day === todayStr;
-                    return (
-                      <div
-                        key={day}
-                        className={`bg-white rounded-2xl border p-3 space-y-2.5 flex flex-col ${
-                          isToday ? 'border-teal-500 ring-2 ring-teal-500/30 shadow-sm' : 'border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                          <div>
-                            <p className={`text-xs font-extrabold ${isToday ? 'text-teal-700' : 'text-[#0f2942]'}`}>
-                              {getWeekdayName(day, lang, true)}
-                            </p>
-                            <span className="text-[11px] text-slate-500 font-mono" dir="ltr">
-                              {day.slice(5)} ({dayApts.length})
-                            </span>
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-500 px-1">
+                    💡{' '}
+                    {t(
+                      'لنقل مريض إلى يوم آخر: اضغط زر (نقل) على بطاقة الموعد (أو اسحب البطاقة بالماوس وأفلتها في اليوم الجديد).',
+                      'To transfer a patient to another day: tap "Move" on any card (or drag & drop the card onto another day column).'
+                    )}
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
+                    {weekDays.map((day) => {
+                      const dayApts = clinicAppointments
+                        .filter((a) => a.date === day)
+                        .sort((a, b) => a.time.localeCompare(b.time));
+                      const isToday = day === todayStr;
+                      return (
+                        <div
+                          key={day}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (!draggedAptId) return;
+                            const draggedApt = clinicAppointments.find((x) => x.id === draggedAptId);
+                            setDraggedAptId(null);
+                            if (draggedApt && draggedApt.date !== day) {
+                              openTransferAppointment(draggedApt, 'move', day);
+                            }
+                          }}
+                          className={`bg-white rounded-2xl border p-3 space-y-2.5 flex flex-col transition ${
+                            isToday ? 'border-teal-500 ring-2 ring-teal-500/30 shadow-sm' : 'border-slate-200'
+                          } ${draggedAptId ? 'hover:border-indigo-500 hover:bg-indigo-50/20' : ''}`}
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                            <div>
+                              <p className={`text-xs font-extrabold ${isToday ? 'text-teal-700' : 'text-[#0f2942]'}`}>
+                                {getWeekdayName(day, lang, true)}
+                              </p>
+                              <span className="text-[11px] text-slate-500 font-mono" dir="ltr">
+                                {day.slice(5)} ({dayApts.length})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openBookAppointment({ date: day })}
+                              className="text-teal-700 bg-teal-50 hover:bg-teal-100 p-1.5 rounded-lg"
+                              title={t('إضافة موعد', 'Add Appointment')}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openBookAppointment({ date: day })}
-                            className="text-teal-700 bg-teal-50 hover:bg-teal-100 p-1.5 rounded-lg"
-                            title={t('إضافة موعد', 'Add Appointment')}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
 
-                        {dayApts.length === 0 ? (
-                          <p className="text-[11px] text-slate-300 text-center py-6">—</p>
-                        ) : (
-                          <div className="space-y-2">
-                            {dayApts.map((apt) => {
-                              const pt = patientMap[apt.patientId];
-                              const st = STATUS_META[apt.status] || STATUS_META.scheduled;
-                              return (
-                                <div
-                                  key={apt.id}
-                                  onClick={() => openBookAppointment(apt)}
-                                  className="p-2.5 rounded-xl bg-slate-50 hover:bg-teal-50/60 border border-slate-200 cursor-pointer text-xs space-y-1 transition"
-                                >
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span className="font-extrabold text-[#0f2942] bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[11px]" dir="ltr">
-                                      {formatTime12h(apt.time, lang)}
-                                    </span>
-                                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${st.cls}`}>
-                                      {lang === 'ar' ? st.ar : st.en}
-                                    </span>
+                          {dayApts.length === 0 ? (
+                            <p className="text-[11px] text-slate-300 text-center py-6">—</p>
+                          ) : (
+                            <div className="space-y-2">
+                              {dayApts.map((apt) => {
+                                const pt = patientMap[apt.patientId];
+                                const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+                                return (
+                                  <div
+                                    key={apt.id}
+                                    draggable
+                                    onDragStart={() => setDraggedAptId(apt.id)}
+                                    onDragEnd={() => setDraggedAptId(null)}
+                                    onClick={() => openBookAppointment(apt)}
+                                    className="p-2.5 rounded-xl bg-slate-50 hover:bg-teal-50/60 border border-slate-200 cursor-pointer text-xs space-y-1 transition"
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-extrabold text-[#0f2942] bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[11px]" dir="ltr">
+                                        {formatTime12h(apt.time, lang)}
+                                      </span>
+                                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${st.cls}`}>
+                                        {lang === 'ar' ? st.ar : st.en}
+                                      </span>
+                                    </div>
+                                    <p className="font-bold text-slate-900 truncate" style={{ color: '#0f2942' }}>
+                                      {pt?.fullName || '—'}
+                                    </p>
+                                    <p className="text-[11px] text-teal-800 font-medium truncate">{apt.type}</p>
+
+                                    <div className="grid grid-cols-2 gap-1 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openTransferAppointment(apt, 'move');
+                                        }}
+                                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold border border-indigo-200"
+                                        title={t('نقل ليوم آخر أو جلسة جديدة', 'Transfer to another day')}
+                                      >
+                                        <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                                        <span>{t('نقل', 'Move')}</span>
+                                      </button>
+
+                                      {pt && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openWhatsAppReminder(pt, apt, 'appointment');
+                                          }}
+                                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold border border-emerald-200"
+                                        >
+                                          <MessageCircle className="w-3 h-3 shrink-0" />
+                                          <span>{t('واتساب', 'WA')}</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
-                                  <p className="font-bold text-slate-900 truncate">{pt?.fullName || '—'}</p>
-                                  <p className="text-[11px] text-teal-800 font-medium truncate">{apt.type}</p>
-                                  {pt && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openWhatsAppReminder(pt, apt, 'appointment');
-                                      }}
-                                      className="w-full mt-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold border border-emerald-200"
-                                    >
-                                      <MessageCircle className="w-3 h-3 shrink-0" />
-                                      <span>{t('تذكير واتساب', 'WhatsApp')}</span>
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -5432,6 +5672,16 @@ I would like to activate/renew my clinic subscription via SuperQi:
                             <div
                               key={cell.dateStr}
                               onClick={() => setCalendarDate(cell.dateStr)}
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (!draggedAptId) return;
+                                const draggedApt = clinicAppointments.find((x) => x.id === draggedAptId);
+                                setDraggedAptId(null);
+                                if (draggedApt && draggedApt.date !== cell.dateStr) {
+                                  openTransferAppointment(draggedApt, 'move', cell.dateStr);
+                                }
+                              }}
                               className={`min-h-[82px] sm:min-h-[108px] rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between cursor-pointer transition ${
                                 isSelected
                                   ? 'border-[#0f2942] ring-2 ring-[#0f2942]/20 bg-teal-50/30'
@@ -5467,6 +5717,12 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                   return (
                                     <div
                                       key={apt.id}
+                                      draggable
+                                      onDragStart={(e) => {
+                                        e.stopPropagation();
+                                        setDraggedAptId(apt.id);
+                                      }}
+                                      onDragEnd={() => setDraggedAptId(null)}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setCalendarDate(cell.dateStr);
@@ -5559,6 +5815,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                       <MessageCircle className="w-3.5 h-3.5" />
                                     </button>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openTransferAppointment(apt, 'move')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
+                                    title={t('نقل ليوم آخر أو حجز جلسة جديدة', 'Transfer to another day')}
+                                  >
+                                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                                    <span>{t('نقل', 'Move')}</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => openBookAppointment(apt)}
@@ -5672,6 +5937,14 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                       </button>
                                       <button
                                         type="button"
+                                        onClick={() => openTransferAppointment(apt, 'move')}
+                                        className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700"
+                                        title={t('نقل ليوم آخر', 'Transfer to another day')}
+                                      >
+                                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
                                         onClick={() => openBookAppointment(apt)}
                                         className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600"
                                       >
@@ -5737,6 +6010,14 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                 </option>
                               ))}
                             </select>
+                            <button
+                              type="button"
+                              onClick={() => openTransferAppointment(apt, 'move')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold border border-indigo-200"
+                            >
+                              <ArrowRightLeft className="w-3.5 h-3.5" />
+                              {t('نقل ليوم آخر', 'Transfer Day')}
+                            </button>
                             {pt && (
                               <button
                                 type="button"
@@ -8841,27 +9122,127 @@ ${snippet}` : snippet,
                 </div>
               </div>
             ) : (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {t('المريض', 'Patient')}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  {t('ابحث عن اسم المريض المسجل أو رقم هاتفه *', 'Search Registered Patient by Name or Phone *')}
                 </label>
-                <select
-                  value={appointmentModal.data.patientId}
-                  onChange={(e) =>
-                    setAppointmentModal({
-                      ...appointmentModal,
-                      data: { ...appointmentModal.data, patientId: e.target.value },
-                    })
-                  }
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                >
-                  <option value="">{t('-- اختر المريض --', '-- Select Patient --')}</option>
-                  {clinicPatients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.fullName} ({p.phone})
-                    </option>
-                  ))}
-                </select>
+
+                {/* Currently Selected Patient Badge */}
+                {appointmentModal.data.patientId && patientMap[appointmentModal.data.patientId] && (
+                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-300 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-extrabold text-[#0f2942] truncate">
+                          {patientMap[appointmentModal.data.patientId].fullName}
+                        </p>
+                        <p className="text-[11px] text-teal-800 font-mono" dir="ltr">
+                          {patientMap[appointmentModal.data.patientId].phone}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppointmentModal({
+                          ...appointmentModal,
+                          data: { ...appointmentModal.data, patientId: '' },
+                        });
+                        setAptPatientSearch('');
+                        setAptPatientDropdownOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold shrink-0"
+                    >
+                      {t('تغيير المريض', 'Change')}
+                    </button>
+                  </div>
+                )}
+
+                {/* Live Search Input + Filtered Results List */}
+                {(!appointmentModal.data.patientId || aptPatientDropdownOpen) && (
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3" />
+                      <input
+                        type="text"
+                        value={aptPatientSearch}
+                        onFocus={() => setAptPatientDropdownOpen(true)}
+                        onChange={(e) => {
+                          setAptPatientSearch(e.target.value);
+                          setAptPatientDropdownOpen(true);
+                        }}
+                        placeholder={t('اكتب أول أحرف من اسم المريض أو رقمه...', 'Type patient name or phone number...')}
+                        className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-teal-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 bg-white"
+                      />
+                    </div>
+
+                    {(() => {
+                      const q = normalizeDigits(aptPatientSearch).trim().toLowerCase();
+                      const matches = clinicPatients.filter((p) => {
+                        if (!q) return true;
+                        return (
+                          (p.fullName || '').toLowerCase().includes(q) ||
+                          normalizeDigits(p.phone || '').includes(q)
+                        );
+                      });
+
+                      return (
+                        <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 divide-y divide-slate-100 shadow-inner">
+                          {matches.length === 0 ? (
+                            <div className="p-3 text-center text-xs text-slate-500 space-y-1.5">
+                              <p>{t('لا يوجد مريض مسجل بهذا الاسم', 'No registered patient matches this search')}</p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickNewPatient(true);
+                                  setQuickPatientData((prev) => ({ ...prev, fullName: aptPatientSearch }));
+                                }}
+                                className="px-3 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold"
+                              >
+                                {t('+ إضافته كمريض جديد سريع', '+ Add as Quick New Patient')}
+                              </button>
+                            </div>
+                          ) : (
+                            matches.slice(0, 30).map((p) => {
+                              const isBeauty = normalizeClinicalChart(p.clinicalChart).department === 'beauty';
+                              const isChosen = appointmentModal.data.patientId === p.id;
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setAppointmentModal({
+                                      ...appointmentModal,
+                                      overlapError: '',
+                                      data: { ...appointmentModal.data, patientId: p.id },
+                                    });
+                                    setAptPatientSearch(p.fullName);
+                                    setAptPatientDropdownOpen(false);
+                                  }}
+                                  className={`w-full px-3 py-2 text-right flex items-center justify-between gap-2 hover:bg-teal-50 transition ${
+                                    isChosen ? 'bg-teal-50 font-extrabold' : 'bg-white'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-xs">
+                                      {isBeauty ? '💆‍♀️' : '🦷'}
+                                    </span>
+                                    <span className="text-xs sm:text-sm font-bold text-slate-900 truncate" style={{ color: '#0f2942' }}>
+                                      {p.fullName}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] font-mono text-slate-500 shrink-0" dir="ltr">
+                                    {p.phone}
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
             )}
 
@@ -8982,25 +9363,289 @@ ${snippet}` : snippet,
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setAppointmentModal(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
-              >
-                {t('إلغاء', 'Cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={savingBusy}
-                className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-60"
-              >
-                {savingBusy ? t('جاري الحفظ...', 'Saving...') : t('حفظ الموعد', 'Save Appointment')}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              {appointmentModal.mode === 'edit' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snap = appointmentModal.data;
+                    setAppointmentModal(null);
+                    openTransferAppointment(snap, 'move');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>{t('نقل ليوم آخر / جلسة جديدة', 'Transfer to Another Day')}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAppointmentModal(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                >
+                  {t('إلغاء', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBusy}
+                  className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {savingBusy ? t('جاري الحفظ...', 'Saving...') : t('حفظ الموعد', 'Save Appointment')}
+                </button>
+              </div>
             </div>
           </form>
         </div>
       )}
+
+      {/* MODAL: QUICK TRANSFER PATIENT TO ANOTHER DAY OR BOOK NEXT SESSION */}
+      {transferAptModal && (() => {
+        const pt = patientMap[transferAptModal.apt.patientId];
+        const baseDate = transferAptModal.apt.date || todayStr;
+        const quickDayPresets = [
+          { ar: 'غداً', en: 'Tomorrow', dt: addDaysStr(todayStr, 1) },
+          { ar: 'بعد يومين', en: '+2 Days', dt: addDaysStr(baseDate, 2) },
+          { ar: 'بعد 3 أيام', en: '+3 Days', dt: addDaysStr(baseDate, 3) },
+          { ar: 'بعد أسبوع', en: '+1 Week', dt: addDaysStr(baseDate, 7) },
+          { ar: 'بعد أسبوعين', en: '+2 Weeks', dt: addDaysStr(baseDate, 14) },
+          { ar: 'بعد شهر', en: '+1 Month', dt: addDaysStr(baseDate, 30) },
+        ];
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+            <form
+              onSubmit={handleConfirmTransferAppointment}
+              className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 my-3 sm:my-auto"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="font-extrabold text-base text-[#0f2942] flex items-center gap-2">
+                    <ArrowRightLeft className="w-4 h-4 text-indigo-600" />
+                    <span>{t('نقل المريض إلى يوم آخر / موعد جديد', 'Transfer Patient to Another Day')}</span>
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    {t('المريض:', 'Patient:')}{' '}
+                    <strong className="text-[#0f2942]">{pt?.fullName || '—'}</strong> •{' '}
+                    <span className="text-slate-500">
+                      {t('الموعد الحالي:', 'Current:')} {transferAptModal.apt.date} ({formatTime12h(transferAptModal.apt.time, lang)})
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTransferAptModal(null)}
+                  className="p-1 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Choose Mode: Move current appointment vs Keep current & Book new appointment on target day */}
+              <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1.5 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTransferAptModal({ ...transferAptModal, actionMode: 'move', conflictError: '' })
+                  }
+                  className={`py-2 px-2.5 rounded-lg text-xs font-extrabold transition ${
+                    transferAptModal.actionMode === 'move'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-white/60'
+                  }`}
+                >
+                  ⇄ {t('نقل هذا الموعد ليوم آخر', 'Move This Appt to New Day')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTransferAptModal({ ...transferAptModal, actionMode: 'copy', conflictError: '' })
+                  }
+                  className={`py-2 px-2.5 rounded-lg text-xs font-extrabold transition ${
+                    transferAptModal.actionMode === 'copy'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-white/60'
+                  }`}
+                >
+                  + {t('إبقاء الحالي وحجز جلسة جديدة', 'Keep Current & Book New Day')}
+                </button>
+              </div>
+
+              {transferAptModal.conflictError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{transferAptModal.conflictError}</span>
+                </div>
+              )}
+
+              {/* 1-Tap Quick Day Jumpers */}
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-bold text-slate-600">
+                  {t('اختيار سريع لليوم الجديد:', 'Quick Target Day:')}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {quickDayPresets.map((qp, idx) => {
+                    const active = transferAptModal.newDate === qp.dt;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() =>
+                          setTransferAptModal({
+                            ...transferAptModal,
+                            newDate: qp.dt,
+                            conflictError: '',
+                          })
+                        }
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                          active
+                            ? 'bg-[#0f2942] text-white border-[#0f2942]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
+                        }`}
+                      >
+                        {lang === 'ar' ? qp.ar : qp.en} ({getWeekdayName(qp.dt, lang, false)})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Target Date, Time & Duration */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t('التاريخ / اليوم الجديد *', 'New Date *')}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={transferAptModal.newDate}
+                    onChange={(e) =>
+                      setTransferAptModal({
+                        ...transferAptModal,
+                        newDate: e.target.value,
+                        conflictError: '',
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-indigo-300 text-xs font-bold bg-indigo-50/30"
+                  />
+                  <span className="text-[11px] text-indigo-700 font-bold mt-1 block">
+                    {formatReadableDayDate(transferAptModal.newDate, lang, todayStr)}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t('الوقت (الساعة) *', 'New Time *')}
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={transferAptModal.newTime}
+                    onChange={(e) =>
+                      setTransferAptModal({
+                        ...transferAptModal,
+                        newTime: e.target.value,
+                        conflictError: '',
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t('المدة (دقيقة)', 'Duration')}
+                  </label>
+                  <select
+                    value={transferAptModal.newDuration}
+                    onChange={(e) =>
+                      setTransferAptModal({
+                        ...transferAptModal,
+                        newDuration: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                  >
+                    <option value={15}>15</option>
+                    <option value={30}>30</option>
+                    <option value={45}>45</option>
+                    <option value={60}>60</option>
+                    <option value={90}>90</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {t('سبب الموعد / الجلسة *', 'Appointment Reason / Procedure *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={transferAptModal.newType}
+                  onChange={(e) =>
+                    setTransferAptModal({ ...transferAptModal, newType: e.target.value })
+                  }
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                {pt ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const previewApt = {
+                        ...transferAptModal.apt,
+                        date: transferAptModal.newDate,
+                        time: transferAptModal.newTime,
+                        type: transferAptModal.newType,
+                      };
+                      setTransferAptModal(null);
+                      openWhatsAppReminder(pt, previewApt, 'appointment');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>{t('إبلاغ المريض بالواتساب', 'Notify on WhatsApp')}</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTransferAptModal(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                  >
+                    {t('إلغاء', 'Cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingBusy}
+                    className={`px-5 py-2.5 rounded-xl text-white text-xs font-extrabold shadow-sm disabled:opacity-60 ${
+                      transferAptModal.actionMode === 'move'
+                        ? 'bg-indigo-600 hover:bg-indigo-700'
+                        : 'bg-teal-600 hover:bg-teal-700'
+                    }`}
+                  >
+                    {savingBusy
+                      ? t('جاري الحفظ...', 'Saving...')
+                      : transferAptModal.actionMode === 'move'
+                      ? t('تأكيد نقل الموعد لليوم الجديد', 'Confirm Move to New Day')
+                      : t('تأكيد حجز الجلسة الجديدة', 'Confirm New Day Booking')}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* MODAL: ADD FOLLOW-UP */}
       {followUpModal && (
