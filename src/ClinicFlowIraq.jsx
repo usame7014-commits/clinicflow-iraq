@@ -42,6 +42,10 @@ import {
   Send,
   ExternalLink,
   ArrowRightLeft,
+  Download,
+  Upload,
+  RotateCcw,
+  Archive,
 } from 'lucide-react';
 
 // =====================================================================
@@ -483,6 +487,7 @@ const BEAUTY_ZONE_PRESETS = [
 function getEmptyClinicalChart(dept = 'dental') {
   return {
     department: dept, // 'dental' | 'beauty'
+    deletedAt: '', // ISO timestamp when moved to Soft-Delete Trash Bin ('' = active)
     endoCases: [],
     prosthoCases: [],
     ortho: {
@@ -517,12 +522,74 @@ function normalizeClinicalChart(raw) {
 
   return {
     department: inferredDept,
+    deletedAt: typeof raw.deletedAt === 'string' ? raw.deletedAt : '',
     endoCases: Array.isArray(raw.endoCases) ? raw.endoCases : [],
     prosthoCases: Array.isArray(raw.prosthoCases) ? raw.prosthoCases : [],
     ortho: raw.ortho && typeof raw.ortho === 'object' ? { ...base.ortho, ...raw.ortho } : base.ortho,
     beautyCases: Array.isArray(raw.beautyCases) ? raw.beautyCases : [],
     beautyParagraph: typeof raw.beautyParagraph === 'string' ? raw.beautyParagraph : '',
   };
+}
+
+function isPatientTrashed(patient) {
+  return Boolean(normalizeClinicalChart(patient?.clinicalChart).deletedAt);
+}
+
+function csvEscapeCell(val) {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function triggerBrowserFileDownload(content, fileName, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function summarizeClinicalChartForCsv(rawChart, lang = 'ar') {
+  const cc = normalizeClinicalChart(rawChart);
+  const parts = [];
+  if (cc.endoCases.length > 0) {
+    const teeth = cc.endoCases.map((e) => formatPalmerShort(e.tooth)).join('+');
+    parts.push(lang === 'ar' ? `عصب (${teeth})` : `Endo (${teeth})`);
+  }
+  if (cc.prosthoCases.length > 0) {
+    const teeth = cc.prosthoCases.map((p) => (p.abutmentTeeth || []).map(formatPalmerShort).join('+')).join('/');
+    parts.push(lang === 'ar' ? `تركيبات (${teeth})` : `Crown/Bridge (${teeth})`);
+  }
+  if (cc.ortho?.active) {
+    parts.push(
+      lang === 'ar'
+        ? `تقويم شهر ${cc.ortho.monthNumber} (${cc.ortho.upperWire} / ${cc.ortho.lowerWire})`
+        : `Ortho M${cc.ortho.monthNumber} (${cc.ortho.upperWire} / ${cc.ortho.lowerWire})`
+    );
+  }
+  if (cc.beautyCases.length > 0) {
+    parts.push(lang === 'ar' ? `جلسات تجميل (${cc.beautyCases.length})` : `Beauty Sessions (${cc.beautyCases.length})`);
+  }
+  if ((cc.beautyParagraph || '').trim()) {
+    parts.push((cc.beautyParagraph || '').trim().replace(/\s+/g, ' '));
+  }
+  return parts.join(' | ');
+}
+
+function formatCloudErrorMessage(errOrMsg, lang = 'ar') {
+  const raw = typeof errOrMsg === 'string' ? errOrMsg : String(errOrMsg?.message || errOrMsg || '');
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(raw)) {
+    return lang === 'ar'
+      ? 'تعذر الاتصال بالسحابة حالياً — يرجى التأكد من اتصال الإنترنت (أو أن مشروع Supabase غير متوقف مؤقتاً Paused) ثم أعد المحاولة.'
+      : 'Could not reach the cloud database — please check your internet connection (or make sure your Supabase project is not Paused) and try again.';
+  }
+  return raw;
 }
 
 function getToothArchFromFdi(toothStr) {
@@ -1107,6 +1174,104 @@ function isBeautyAppointment(patient, apt = null) {
     return true;
   }
   return false;
+}
+
+// Detect exact specialty tag (Ortho, Laser, Beauty/Filler/Botox, Endo, Crown/Bridge, or Dental) + clinical preparation note
+function getAppointmentSpecialtyDetails(patient, apt, lang = 'ar') {
+  const isAr = lang === 'ar';
+  const typeStr = String(apt?.type || '').trim();
+  const cc = normalizeClinicalChart(patient?.clinicalChart);
+  const isBeauty = isBeautyAppointment(patient, apt);
+
+  let categoryId = isBeauty ? 'beauty' : 'dental';
+  let badgeAr = isBeauty ? '💆‍♀️ تجميل وبشرة' : '🦷 طب أسنان';
+  let badgeEn = isBeauty ? '💆‍♀️ Beauty & Aesthetics' : '🦷 Dental';
+  let badgeCls = isBeauty
+    ? 'bg-purple-100 text-purple-950 border-purple-300'
+    : 'bg-emerald-100 text-emerald-950 border-emerald-300';
+
+  if (/(ليزر|laser)/i.test(typeStr)) {
+    categoryId = 'laser';
+    badgeAr = '⚡ جلسة ليزر';
+    badgeEn = '⚡ Laser';
+    badgeCls = 'bg-fuchsia-100 text-fuchsia-950 border-fuchsia-300';
+  } else if (/(فيلر|فلر|بوتوكس|بوتكس|هيدرافيشل|هايدرافيشل|نضارة|بلازما|ميزو|تقشير|خيوط|filler|botox|hydra|prp|booster|peel)/i.test(typeStr) || isBeauty) {
+    categoryId = 'beauty';
+    badgeAr = '💆‍♀️ تجميل (فيلر/بوتوكس/بشرة)';
+    badgeEn = '💆‍♀️ Beauty & Skin';
+    badgeCls = 'bg-purple-100 text-purple-950 border-purple-300';
+  } else if (/(تقويم|ortho|سلك|wire|aligner)/i.test(typeStr) || (cc.ortho?.active && !typeStr)) {
+    categoryId = 'ortho';
+    badgeAr = '✨ تقويم أسنان';
+    badgeEn = '✨ Orthodontics';
+    badgeCls = 'bg-teal-100 text-teal-950 border-teal-300';
+  } else if (/(عصب|جذر|حشوة جذر|endo|root\s*canal)/i.test(typeStr)) {
+    categoryId = 'endo';
+    badgeAr = '🦷 علاج عصب';
+    badgeEn = '🦷 Root Canal (Endo)';
+    badgeCls = 'bg-rose-100 text-rose-950 border-rose-300';
+  } else if (/(زركون|تاج|جسر|تغليف|فينير|تركيب|crown|bridge|zircon|veneer|emax)/i.test(typeStr)) {
+    categoryId = 'prostho';
+    badgeAr = '👑 تركيبات وزركون';
+    badgeEn = '👑 Crown & Bridge';
+    badgeCls = 'bg-indigo-100 text-indigo-950 border-indigo-300';
+  }
+
+  // Build concise clinical preparation reminder from the patient's chart so doctor/assistant remembers even after 1 month!
+  const prepNotes = [];
+  if (cc.ortho?.active && (categoryId === 'ortho' || !isBeauty)) {
+    prepNotes.push(
+      isAr
+        ? `تقويم شهر ${cc.ortho.monthNumber} (علوي: ${cc.ortho.upperWire} | سفلي: ${cc.ortho.lowerWire})${
+            cc.ortho.nextVisitPlan ? ` — الخطة: ${cc.ortho.nextVisitPlan}` : ''
+          }`
+        : `Ortho M${cc.ortho.monthNumber} (U: ${cc.ortho.upperWire} | L: ${cc.ortho.lowerWire})${
+            cc.ortho.nextVisitPlan ? ` — Plan: ${cc.ortho.nextVisitPlan}` : ''
+          }`
+    );
+  }
+  if (cc.endoCases.length > 0 && !isBeauty) {
+    const eSummary = cc.endoCases
+      .slice(0, 2)
+      .map((ec) => {
+        const st = ENDO_STEPS.find((s) => s.id === ec.step);
+        return `${formatPalmerShort(ec.tooth)} (${isAr ? st?.ar?.split(' (')[0] : st?.en})`;
+      })
+      .join(' ، ');
+    prepNotes.push(isAr ? `سجل العصب: ${eSummary}` : `Endo: ${eSummary}`);
+  }
+  if (cc.prosthoCases.length > 0 && !isBeauty) {
+    const pSummary = cc.prosthoCases
+      .slice(0, 2)
+      .map((pc) => `${(pc.abutmentTeeth || []).map(formatPalmerShort).join('+')} ${pc.shade ? `Shade ${pc.shade}` : ''}`.trim())
+      .join(' ، ');
+    prepNotes.push(isAr ? `التركيبات: ${pSummary}` : `Crown/Bridge: ${pSummary}`);
+  }
+  if (isBeauty) {
+    if (cc.beautyCases.length > 0) {
+      const latestB = cc.beautyCases[0];
+      const bt = BEAUTY_TREATMENT_TYPES.find((b) => b.id === latestB.treatmentType);
+      const bLabel = isAr ? bt?.ar?.split(' (')[0] : bt?.en;
+      prepNotes.push(
+        [bLabel, latestB.area ? latestB.area.split(' (')[0] : '', latestB.productDevice, latestB.doseOrSession]
+          .filter(Boolean)
+          .join(' • ')
+      );
+    } else if ((cc.beautyParagraph || '').trim()) {
+      prepNotes.push((cc.beautyParagraph || '').trim().slice(0, 110));
+    }
+  }
+  if ((apt?.notes || '').trim()) {
+    prepNotes.push((apt.notes || '').trim());
+  }
+
+  return {
+    categoryId,
+    isBeauty,
+    badgeLabel: isAr ? badgeAr : badgeEn,
+    badgeCls,
+    clinicalPrepSummary: prepNotes.join(' | '),
+  };
 }
 
 // Zero-Free Smart Iraqi Dinar Builder:
@@ -2389,7 +2554,21 @@ export default function ClinicFlowIraq() {
   const [paymentAddAmount, setPaymentAddAmount] = useState('');
   const [financialEditDraft, setFinancialEditDraft] = useState({ totalAmount: '0', paidAmount: '0', notes: '' });
   const [financialSaving, setFinancialSaving] = useState(false);
-  const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null); // { patient, permanent: boolean }
+  const [showTrashBinModal, setShowTrashBinModal] = useState(false);
+  const [trashSearch, setTrashSearch] = useState('');
+  const [restorePreviewModal, setRestorePreviewModal] = useState(null); // { fileName, payload, summary }
+  const [restoringBusy, setRestoringBusy] = useState(false);
+  const [lastBackupAt, setLastBackupAt] = useState('');
+  const backupFileInputRef = useRef(null);
+
+  // 1-Day & 2-Day Advance Appointment Notification Center States
+  const [showDailyBriefingModal, setShowDailyBriefingModal] = useState(false);
+  const [staffAlertPhone, setStaffAlertPhone] = useState('');
+  const [browserNotifPerm, setBrowserNotifPerm] = useState(
+    typeof window !== 'undefined' && 'Notification' in window ? window.Notification.permission : 'unsupported'
+  );
+  const dailyAutoPopupCheckedRef = useRef('');
 
   const [appointmentModal, setAppointmentModal] = useState(null);
   const [aptPatientSearch, setAptPatientSearch] = useState('');
@@ -2658,6 +2837,16 @@ export default function ClinicFlowIraq() {
     if (currentClinic?.plan && PLANS[currentClinic.plan]) {
       setSelectedBillingPlan(currentClinic.plan);
     }
+    if (currentClinic?.id) {
+      try {
+        setLastBackupAt(localStorage.getItem(`clinicflow_last_backup_${currentClinic.id}`) || '');
+        const savedStaffPhone = localStorage.getItem(`clinicflow_staff_alert_phone_${currentClinic.id}`);
+        setStaffAlertPhone(savedStaffPhone || currentClinic.phone || '');
+      } catch (e) {
+        setLastBackupAt('');
+        setStaffAlertPhone(currentClinic.phone || '');
+      }
+    }
   }, [currentClinic?.id]);
 
   const isOwnerAdmin = useMemo(() => {
@@ -2875,26 +3064,66 @@ I would like to activate/renew my clinic subscription via SuperQi:
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
 
-  // Derived per-clinic data
-  const clinicPatients = useMemo(
+  // Derived per-clinic data (Active vs Soft-Deleted Trash Bin)
+  const allClinicPatients = useMemo(
     () => (currentClinic ? store.patients.filter((p) => p.clinicId === currentClinic.id) : []),
     [store.patients, currentClinic]
   );
 
-  const clinicAppointments = useMemo(
+  const clinicPatients = useMemo(
+    () => allClinicPatients.filter((p) => !isPatientTrashed(p)),
+    [allClinicPatients]
+  );
+
+  const trashedPatients = useMemo(
+    () =>
+      allClinicPatients
+        .filter((p) => isPatientTrashed(p))
+        .sort((a, b) =>
+          String(normalizeClinicalChart(b.clinicalChart).deletedAt).localeCompare(
+            String(normalizeClinicalChart(a.clinicalChart).deletedAt)
+          )
+        ),
+    [allClinicPatients]
+  );
+
+  const trashedPatientIdsSet = useMemo(
+    () => new Set(trashedPatients.map((p) => p.id)),
+    [trashedPatients]
+  );
+
+  const allClinicAppointments = useMemo(
     () => (currentClinic ? store.appointments.filter((a) => a.clinicId === currentClinic.id) : []),
     [store.appointments, currentClinic]
   );
 
-  const clinicFollowUps = useMemo(
+  const clinicAppointments = useMemo(
+    () => allClinicAppointments.filter((a) => !trashedPatientIdsSet.has(a.patientId)),
+    [allClinicAppointments, trashedPatientIdsSet]
+  );
+
+  const allClinicFollowUps = useMemo(
     () => (currentClinic ? store.followUps.filter((f) => f.clinicId === currentClinic.id) : []),
     [store.followUps, currentClinic]
+  );
+
+  const clinicFollowUps = useMemo(
+    () => allClinicFollowUps.filter((f) => !trashedPatientIdsSet.has(f.patientId)),
+    [allClinicFollowUps, trashedPatientIdsSet]
   );
 
   const clinicActivities = useMemo(
     () => (currentClinic ? store.activities.filter((ac) => ac.clinicId === currentClinic.id) : []),
     [store.activities, currentClinic]
   );
+
+  const allPatientMap = useMemo(() => {
+    const map = {};
+    allClinicPatients.forEach((p) => {
+      map[p.id] = p;
+    });
+    return map;
+  }, [allClinicPatients]);
 
   const patientMap = useMemo(() => {
     const map = {};
@@ -3279,7 +3508,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             .single();
 
           if (error) {
-            notify(`خطأ في الحفظ السحابي: ${error.message}`, `Cloud save error: ${error.message}`, 'error');
+            notify(`خطأ في الحفظ السحابي: ${formatCloudErrorMessage(error, 'ar')}`, `Cloud save error: ${formatCloudErrorMessage(error, 'en')}`, 'error');
             return;
           }
           const mapped = mapPatientFromDb(row);
@@ -3574,9 +3803,100 @@ I would like to activate/renew my clinic subscription via SuperQi:
     notify('تم تعديل وحفظ المبلغ الكلي والمدفوع بنجاح!', 'Total & Paid amounts updated and synced!');
   };
 
-  const handleDeletePatient = async (patientId) => {
+  // SOFT-DELETE TO TRASH BIN (Recovers 100% of patient chart, IQD & appointments in 1 tap!)
+  const handleSoftDeletePatient = async (patientId) => {
     if (!currentClinic) return;
-    const target = patientMap[patientId];
+    const target = allPatientMap[patientId];
+    if (!target) return;
+
+    const deletedStamp = new Date().toISOString();
+    const trashedChart = {
+      ...normalizeClinicalChart(target.clinicalChart),
+      deletedAt: deletedStamp,
+    };
+
+    setStore((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) =>
+        p.id === patientId ? { ...p, clinicalChart: trashedChart } : p
+      ),
+    }));
+    if (selectedPatientId === patientId) setSelectedPatientId(null);
+    setDeleteConfirm(null);
+
+    if (supabase && !isDemoMode) {
+      const { error } = await supabase
+        .from('patients')
+        .update({ clinical_chart: trashedChart })
+        .eq('id', patientId);
+      if (error) {
+        notify(
+          `تعذر نقل الملف سحابياً: ${formatCloudErrorMessage(error, 'ar')}`,
+          `Cloud sync warning: ${formatCloudErrorMessage(error, 'en')}`,
+          'error'
+        );
+      }
+    }
+
+    await logActivity(
+      currentClinic.id,
+      `نقل ملف المريض إلى سلة المحذوفات: ${target.fullName}`,
+      `Moved patient to Trash Bin: ${target.fullName}`
+    );
+    notify(
+      'تم نقل المريض إلى سلة المحذوفات بأمان — يمكنك استعادته في أي وقت',
+      'Moved to Trash Bin — you can restore this patient anytime'
+    );
+  };
+
+  // 1-TAP RESTORE FROM TRASH BIN
+  const handleRestorePatient = async (patientId) => {
+    if (!currentClinic) return;
+    const target = allPatientMap[patientId];
+    if (!target) return;
+
+    const restoredChart = {
+      ...normalizeClinicalChart(target.clinicalChart),
+      deletedAt: '',
+    };
+
+    setStore((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) =>
+        p.id === patientId ? { ...p, clinicalChart: restoredChart } : p
+      ),
+    }));
+
+    if (supabase && !isDemoMode) {
+      const { error } = await supabase
+        .from('patients')
+        .update({ clinical_chart: restoredChart })
+        .eq('id', patientId);
+      if (error) {
+        notify(
+          `تعذر الاستعادة السحابية: ${formatCloudErrorMessage(error, 'ar')}`,
+          `Cloud restore error: ${formatCloudErrorMessage(error, 'en')}`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    await logActivity(
+      currentClinic.id,
+      `استعادة ملف المريض من سلة المحذوفات: ${target.fullName}`,
+      `Restored patient from Trash Bin: ${target.fullName}`
+    );
+    notify(
+      `تمت استعادة ملف (${target.fullName}) وجميع مواعيده وحساباته بنجاح!`,
+      `Restored (${target.fullName}) and all linked appointments & balances!`
+    );
+  };
+
+  // PERMANENT DELETE (Only reachable inside the Trash Bin after secondary confirmation)
+  const handlePermanentDeletePatient = async (patientId) => {
+    if (!currentClinic) return;
+    const target = allPatientMap[patientId];
     setStore((prev) => ({
       ...prev,
       patients: prev.patients.filter((p) => p.id !== patientId),
@@ -3592,11 +3912,475 @@ I would like to activate/renew my clinic subscription via SuperQi:
     if (target) {
       await logActivity(
         currentClinic.id,
-        `حذف سجل المريض: ${target.fullName}`,
-        `Deleted patient record: ${target.fullName}`
+        `حذف نهائي لسجل المريض من سلة المحذوفات: ${target.fullName}`,
+        `Permanently purged patient from Trash Bin: ${target.fullName}`
       );
     }
-    notify('تم حذف سجل المريض', 'Patient deleted');
+    notify('تم حذف السجل نهائياً من سلة المحذوفات', 'Permanently deleted from Trash Bin');
+  };
+
+  // =====================================================================
+  // 1-CLICK CLINIC BACKUP (FULL JSON + ARABIC EXCEL CSV) & SMART RESTORE
+  // =====================================================================
+  const recordLastBackupTimestamp = () => {
+    if (!currentClinic?.id) return;
+    const stamp = new Date().toLocaleString('en-GB', { timeZone: 'Asia/Baghdad' });
+    setLastBackupAt(stamp);
+    try {
+      localStorage.setItem(`clinicflow_last_backup_${currentClinic.id}`, stamp);
+    } catch (e) {
+      // ignore storage quota errors
+    }
+  };
+
+  const getSafeClinicFileSlug = () => {
+    const raw = (currentClinic?.name || 'ClinicFlow-Iraq').trim();
+    return raw.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40) || 'ClinicFlow';
+  };
+
+  // 1. Download Complete Restorable JSON Backup (All Patients + Specialty Charts + Appointments + Follow-Ups)
+  const handleDownloadJsonBackup = () => {
+    if (!currentClinic) return;
+    const payload = {
+      app: 'ClinicFlow Iraq',
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      baghdadDate: todayStr,
+      clinic: {
+        id: currentClinic.id,
+        name: currentClinic.name,
+        ownerName: currentClinic.ownerName,
+        phone: currentClinic.phone,
+        email: currentClinic.email,
+        city: currentClinic.city,
+        address: currentClinic.address,
+        language: currentClinic.language,
+        defaultDuration: currentClinic.defaultDuration,
+        openTime: currentClinic.openTime,
+        closeTime: currentClinic.closeTime,
+        templateAr: currentClinic.templateAr,
+        templateEn: currentClinic.templateEn,
+        aiServicesInfo: currentClinic.aiServicesInfo,
+        aiWelcomeMsg: currentClinic.aiWelcomeMsg,
+      },
+      summary: {
+        totalPatients: allClinicPatients.length,
+        activePatients: clinicPatients.length,
+        trashedPatients: trashedPatients.length,
+        totalAppointments: allClinicAppointments.length,
+        totalFollowUps: allClinicFollowUps.length,
+      },
+      patients: allClinicPatients,
+      appointments: allClinicAppointments,
+      followUps: allClinicFollowUps,
+    };
+
+    const fileName = `ClinicFlow-FullBackup-${getSafeClinicFileSlug()}-${todayStr}.json`;
+    triggerBrowserFileDownload(JSON.stringify(payload, null, 2), fileName, 'application/json;charset=utf-8');
+    recordLastBackupTimestamp();
+    logActivity(
+      currentClinic.id,
+      `تنزيل نسخة احتياطية شاملة لبيانات العيادة (JSON — ${allClinicPatients.length} مريض)`,
+      `Downloaded full clinic JSON backup (${allClinicPatients.length} patients)`
+    );
+    notify(
+      'تم تنزيل النسخة الاحتياطية الكاملة (JSON) بنجاح!',
+      'Full clinic JSON backup downloaded!'
+    );
+  };
+
+  // 2. Download Arabic-Safe Excel CSV (Patients + IQD Balances + Appointments + Specialty Summary)
+  const handleDownloadExcelCsvBackup = () => {
+    if (!currentClinic) return;
+    const headers =
+      lang === 'ar'
+        ? [
+            'اسم المريض',
+            'القسم',
+            'رقم الهاتف',
+            'المبلغ الكلي (د.ع)',
+            'المبلغ المدفوع (د.ع)',
+            'المبلغ المتبقي (د.ع)',
+            'الحالة المالية',
+            'عدد المواعيد',
+            'الموعد القادم / الأخير',
+            'ملخص السجل السريري والتجميلي',
+            'الملاحظات العامة',
+            'حالة الملف',
+            'تاريخ التسجيل',
+          ]
+        : [
+            'Patient Name',
+            'Department',
+            'Phone',
+            'Total IQD',
+            'Paid IQD',
+            'Remaining IQD',
+            'Payment Status',
+            'Appointments Count',
+            'Next / Last Appointment',
+            'Clinical & Aesthetic Summary',
+            'General Notes',
+            'Record Status',
+            'Registration Date',
+          ];
+
+    const rows = allClinicPatients.map((pt) => {
+      const cc = normalizeClinicalChart(pt.clinicalChart);
+      const deptLabel =
+        cc.department === 'beauty'
+          ? lang === 'ar'
+            ? 'تجميل وليزر'
+            : 'Beauty & Laser'
+          : lang === 'ar'
+          ? 'طب أسنان'
+          : 'Dental';
+      const pay = getPaymentMeta(pt);
+      const ptApts = allClinicAppointments
+        .filter((a) => a.patientId === pt.id)
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+      const latestOrNext =
+        ptApts.find((a) => a.date >= todayStr && a.status !== 'cancelled') ||
+        ptApts[ptApts.length - 1] ||
+        null;
+      const aptSummary = latestOrNext
+        ? `${latestOrNext.date} ${latestOrNext.time} (${latestOrNext.type})`
+        : '—';
+      const trashed = isPatientTrashed(pt);
+      const statusLabel = trashed
+        ? lang === 'ar'
+          ? 'في سلة المحذوفات'
+          : 'In Trash Bin'
+        : lang === 'ar'
+        ? 'نشط'
+        : 'Active';
+
+      return [
+        pt.fullName || '',
+        deptLabel,
+        pt.phone || '',
+        pay.total,
+        pay.paid,
+        pay.remaining,
+        lang === 'ar' ? pay.ar : pay.en,
+        ptApts.length,
+        aptSummary,
+        summarizeClinicalChartForCsv(pt.clinicalChart, lang),
+        (pt.notes || '').replace(/\s+/g, ' '),
+        statusLabel,
+        pt.registrationDate || '',
+      ]
+        .map(csvEscapeCell)
+        .join(',');
+    });
+
+    // Prepend UTF-8 BOM (\uFEFF) so Microsoft Excel opens Arabic letters cleanly
+    const csvContent = '\uFEFF' + [headers.map(csvEscapeCell).join(','), ...rows].join('\r\n');
+    const fileName = `ClinicFlow-Patients-Excel-${getSafeClinicFileSlug()}-${todayStr}.csv`;
+    triggerBrowserFileDownload(csvContent, fileName, 'text/csv;charset=utf-8');
+    recordLastBackupTimestamp();
+    notify(
+      'تم تنزيل جدول المرضى والحسابات بصيغة Excel (CSV) بنجاح!',
+      'Patients & IQD Excel (CSV) downloaded!'
+    );
+  };
+
+  // 3. Download All Appointments Schedule Excel CSV
+  const handleDownloadAppointmentsCsvBackup = () => {
+    if (!currentClinic) return;
+    const headers =
+      lang === 'ar'
+        ? ['التاريخ', 'اليوم', 'الوقت', 'اسم المريض', 'رقم الهاتف', 'القسم', 'الإجراء / السبب', 'المدة (دقيقة)', 'الحالة', 'ملاحظات']
+        : ['Date', 'Day', 'Time', 'Patient Name', 'Phone', 'Department', 'Procedure / Reason', 'Duration (min)', 'Status', 'Notes'];
+
+    const sortedApts = allClinicAppointments
+      .slice()
+      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
+    const rows = sortedApts.map((apt) => {
+      const pt = allPatientMap[apt.patientId];
+      const isBty = isBeautyAppointment(pt, apt);
+      const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+      return [
+        apt.date || '',
+        getWeekdayName(apt.date, lang, true),
+        formatTime12h(apt.time, lang),
+        pt?.fullName || '—',
+        pt?.phone || '',
+        isBty ? (lang === 'ar' ? 'تجميل وليزر' : 'Beauty') : lang === 'ar' ? 'طب أسنان' : 'Dental',
+        apt.type || '',
+        apt.duration || 30,
+        lang === 'ar' ? st.ar : st.en,
+        (apt.notes || '').replace(/\s+/g, ' '),
+      ]
+        .map(csvEscapeCell)
+        .join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.map(csvEscapeCell).join(','), ...rows].join('\r\n');
+    const fileName = `ClinicFlow-Appointments-Excel-${getSafeClinicFileSlug()}-${todayStr}.csv`;
+    triggerBrowserFileDownload(csvContent, fileName, 'text/csv;charset=utf-8');
+    recordLastBackupTimestamp();
+    notify(
+      'تم تنزيل جدول المواعيد بصيغة Excel (CSV) بنجاح!',
+      'Appointments Excel (CSV) downloaded!'
+    );
+  };
+
+  // 4. Parse & Preview JSON Backup File Before Smart Restore
+  const handleSelectBackupFile = (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.target?.result || '{}'));
+        if (!parsed || !Array.isArray(parsed.patients)) {
+          notify(
+            'ملف النسخة الاحتياطية غير صالح — يرجى اختيار ملف JSON تم تنزيله من ClinicFlow Iraq',
+            'Invalid backup file — please choose a ClinicFlow Iraq .json backup file',
+            'error'
+          );
+          return;
+        }
+        setRestorePreviewModal({
+          fileName: file.name,
+          payload: parsed,
+          summary: {
+            exportedAt: parsed.exportedAt || parsed.baghdadDate || '—',
+            clinicName: parsed.clinic?.name || currentClinic?.name || '—',
+            patientsCount: parsed.patients.length,
+            appointmentsCount: Array.isArray(parsed.appointments) ? parsed.appointments.length : 0,
+            followUpsCount: Array.isArray(parsed.followUps) ? parsed.followUps.length : 0,
+          },
+        });
+      } catch (err) {
+        notify(
+          'تعذر قراءة ملف JSON — تأكد من اختيار ملف النسخة الاحتياطية الصحيح (.json)',
+          'Could not parse JSON backup file — make sure you selected a valid .json file',
+          'error'
+        );
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
+  // 5. Execute Smart Non-Destructive Merge Restore (Cloud + Demo Compatible, Zero Duplicates)
+  const handleConfirmRestoreBackup = async () => {
+    if (!currentClinic || !restorePreviewModal?.payload) return;
+    const backup = restorePreviewModal.payload;
+    const bPatients = Array.isArray(backup.patients) ? backup.patients : [];
+    const bApts = Array.isArray(backup.appointments) ? backup.appointments : [];
+    const bFollowUps = Array.isArray(backup.followUps) ? backup.followUps : [];
+
+    setRestoringBusy(true);
+    try {
+      const oldIdToLiveId = {};
+      let restoredPtsCount = 0;
+      let restoredAptsCount = 0;
+      let restoredFusCount = 0;
+
+      // Index current clinic patients by ID and by normalized phone+name to avoid duplicates
+      const existingById = {};
+      const existingByPhoneName = {};
+      allClinicPatients.forEach((p) => {
+        existingById[p.id] = p;
+        const key = `${normalizeDigits(p.phone).replace(/\D/g, '')}|${(p.fullName || '').trim().toLowerCase()}`;
+        existingByPhoneName[key] = p;
+      });
+
+      const localAddedPatients = [];
+      const localUnTrashedIds = new Set();
+
+      for (const bp of bPatients) {
+        if (!bp || !(bp.fullName || '').trim()) continue;
+        const matchKey = `${normalizeDigits(bp.phone || '').replace(/\D/g, '')}|${(bp.fullName || '').trim().toLowerCase()}`;
+        const existing = existingById[bp.id] || existingByPhoneName[matchKey] || null;
+
+        if (existing) {
+          oldIdToLiveId[bp.id] = existing.id;
+          // If patient is currently in Trash Bin, restore them to Active automatically!
+          if (isPatientTrashed(existing) && !isPatientTrashed(bp)) {
+            const cleanChart = {
+              ...normalizeClinicalChart(existing.clinicalChart),
+              deletedAt: '',
+            };
+            localUnTrashedIds.add(existing.id);
+            if (supabase && !isDemoMode) {
+              await supabase.from('patients').update({ clinical_chart: cleanChart }).eq('id', existing.id);
+            }
+            restoredPtsCount++;
+          }
+          continue;
+        }
+
+        // Patient does not exist in live DB -> Re-create them with full clinical chart & IQD balances!
+        const cleanChart = {
+          ...normalizeClinicalChart(bp.clinicalChart),
+          deletedAt: '', // Always restore missing records as active
+        };
+        const totalAmount = parseIQDNumber(bp.totalAmount);
+        const paidAmount = parseIQDNumber(bp.paidAmount);
+
+        if (supabase && !isDemoMode) {
+          const { data: insRow, error: insErr } = await supabase
+            .from('patients')
+            .insert({
+              clinic_id: currentClinic.id,
+              full_name: bp.fullName.trim(),
+              phone: normalizeDigits(bp.phone || '').trim() || '07700000000',
+              email: (bp.email || '').trim(),
+              dob: bp.dob || '',
+              gender: bp.gender || '',
+              total_amount_iqd: totalAmount,
+              paid_amount_iqd: paidAmount,
+              notes: (bp.notes || '').trim(),
+              clinical_chart: cleanChart,
+              registration_date: bp.registrationDate || todayStr,
+            })
+            .select('*')
+            .single();
+
+          if (!insErr && insRow) {
+            oldIdToLiveId[bp.id] = insRow.id;
+            restoredPtsCount++;
+          }
+        } else {
+          const newLocalId = 'p_rest_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+          oldIdToLiveId[bp.id] = newLocalId;
+          localAddedPatients.push({
+            id: newLocalId,
+            clinicId: currentClinic.id,
+            fullName: bp.fullName.trim(),
+            phone: normalizeDigits(bp.phone || '').trim() || '07700000000',
+            email: (bp.email || '').trim(),
+            dob: bp.dob || '',
+            gender: bp.gender || '',
+            registrationDate: bp.registrationDate || todayStr,
+            totalAmount,
+            paidAmount,
+            notes: (bp.notes || '').trim(),
+            clinicalChart: cleanChart,
+          });
+          restoredPtsCount++;
+        }
+      }
+
+      // Deduplicate & restore missing Appointments
+      const existingAptKeys = new Set(
+        allClinicAppointments.map((a) => `${a.patientId}|${a.date}|${String(a.time || '').slice(0, 5)}`)
+      );
+      const localAddedApts = [];
+
+      for (const ba of bApts) {
+        const livePid = oldIdToLiveId[ba.patientId] || (existingById[ba.patientId] ? ba.patientId : null);
+        if (!livePid || !ba.date || !ba.time) continue;
+        const aptKey = `${livePid}|${ba.date}|${String(ba.time).slice(0, 5)}`;
+        if (existingAptKeys.has(aptKey)) continue;
+        existingAptKeys.add(aptKey);
+
+        if (supabase && !isDemoMode) {
+          const { error: aErr } = await supabase.from('appointments').insert({
+            clinic_id: currentClinic.id,
+            patient_id: livePid,
+            appointment_date: ba.date,
+            appointment_time: String(ba.time).slice(0, 5),
+            duration_minutes: Number(ba.duration) || 30,
+            appointment_type: (ba.type || 'مراجعة').trim(),
+            status: STATUS_META[ba.status] ? ba.status : 'scheduled',
+            notes: (ba.notes || '').trim(),
+          });
+          if (!aErr) restoredAptsCount++;
+        } else {
+          localAddedApts.push({
+            id: 'apt_rest_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+            clinicId: currentClinic.id,
+            patientId: livePid,
+            date: ba.date,
+            time: String(ba.time).slice(0, 5),
+            duration: Number(ba.duration) || 30,
+            type: (ba.type || 'مراجعة').trim(),
+            status: STATUS_META[ba.status] ? ba.status : 'scheduled',
+            notes: (ba.notes || '').trim(),
+          });
+          restoredAptsCount++;
+        }
+      }
+
+      // Deduplicate & restore missing Follow-Ups
+      const existingFuKeys = new Set(
+        allClinicFollowUps.map((f) => `${f.patientId}|${f.dueDate}|${(f.note || '').trim().toLowerCase()}`)
+      );
+      const localAddedFus = [];
+
+      for (const bf of bFollowUps) {
+        const livePid = oldIdToLiveId[bf.patientId] || (existingById[bf.patientId] ? bf.patientId : null);
+        if (!livePid || !bf.dueDate || !(bf.note || '').trim()) continue;
+        const fuKey = `${livePid}|${bf.dueDate}|${bf.note.trim().toLowerCase()}`;
+        if (existingFuKeys.has(fuKey)) continue;
+        existingFuKeys.add(fuKey);
+
+        if (supabase && !isDemoMode) {
+          const { error: fErr } = await supabase.from('follow_ups').insert({
+            clinic_id: currentClinic.id,
+            patient_id: livePid,
+            due_date: bf.dueDate,
+            note: bf.note.trim(),
+            completed: Boolean(bf.completed),
+          });
+          if (!fErr) restoredFusCount++;
+        } else {
+          localAddedFus.push({
+            id: 'fu_rest_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+            clinicId: currentClinic.id,
+            patientId: livePid,
+            dueDate: bf.dueDate,
+            note: bf.note.trim(),
+            completed: Boolean(bf.completed),
+          });
+          restoredFusCount++;
+        }
+      }
+
+      if (supabase && !isDemoMode && authUser) {
+        await loadCloudClinicData(authUser, true);
+      } else {
+        setStore((prev) => ({
+          ...prev,
+          patients: [
+            ...localAddedPatients,
+            ...prev.patients.map((p) =>
+              localUnTrashedIds.has(p.id)
+                ? { ...p, clinicalChart: { ...normalizeClinicalChart(p.clinicalChart), deletedAt: '' } }
+                : p
+            ),
+          ],
+          appointments: [...prev.appointments, ...localAddedApts],
+          followUps: [...prev.followUps, ...localAddedFus],
+        }));
+      }
+
+      await logActivity(
+        currentClinic.id,
+        `استعادة بيانات من نسخة احتياطية (${restoredPtsCount} مرضى جدد/مستعادين، ${restoredAptsCount} مواعيد)`,
+        `Restored backup (${restoredPtsCount} patients, ${restoredAptsCount} appointments)`
+      );
+      setRestorePreviewModal(null);
+      notify(
+        `اكتملت الاستعادة بنجاح! (مرضى مستعادون: ${restoredPtsCount} • مواعيد: ${restoredAptsCount} • متابعات: ${restoredFusCount})`,
+        `Restore complete! (Patients: ${restoredPtsCount} • Appointments: ${restoredAptsCount} • Follow-ups: ${restoredFusCount})`
+      );
+    } catch (err) {
+      notify(
+        `حدث خطأ أثناء الاستعادة: ${formatCloudErrorMessage(err, 'ar')}`,
+        `Restore error: ${formatCloudErrorMessage(err, 'en')}`,
+        'error'
+      );
+    } finally {
+      setRestoringBusy(false);
+    }
   };
 
   // =====================================================================
@@ -3880,7 +4664,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             .single();
 
           if (pErr) {
-            setAppointmentModal((prev) => ({ ...prev, overlapError: pErr.message }));
+            setAppointmentModal((prev) => ({ ...prev, overlapError: formatCloudErrorMessage(pErr, lang) }));
             return;
           }
           const mappedP = mapPatientFromDb(pRow);
@@ -3926,7 +4710,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             .single();
 
           if (aErr) {
-            setAppointmentModal((prev) => ({ ...prev, overlapError: aErr.message }));
+            setAppointmentModal((prev) => ({ ...prev, overlapError: formatCloudErrorMessage(aErr, lang) }));
             return;
           }
           const mappedA = mapAptFromDb(aRow);
@@ -3973,7 +4757,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             .single();
 
           if (aErr) {
-            setAppointmentModal((prev) => ({ ...prev, overlapError: aErr.message }));
+            setAppointmentModal((prev) => ({ ...prev, overlapError: formatCloudErrorMessage(aErr, lang) }));
             return;
           }
           const mappedA = mapAptFromDb(aRow);
@@ -4242,6 +5026,252 @@ I would like to activate/renew my clinic subscription via SuperQi:
       totalCollected,
     };
   }, [clinicAppointments, clinicFollowUps, clinicPatients, todayStr]);
+
+  const tomorrowDateStr = useMemo(() => addDaysStr(todayStr, 1), [todayStr]);
+  const twoDaysDateStr = useMemo(() => addDaysStr(todayStr, 2), [todayStr]);
+
+  // Appointments 1 Day Before (Tomorrow) & 2 Days Before (Day After Tomorrow)
+  const advanceAlerts = useMemo(() => {
+    const isActiveApt = (a) => a.status !== 'cancelled' && a.status !== 'missed';
+    const tomorrowApts = clinicAppointments
+      .filter((a) => a.date === tomorrowDateStr && isActiveApt(a))
+      .sort((a, b) => a.time.localeCompare(b.time));
+    const twoDaysApts = clinicAppointments
+      .filter((a) => a.date === twoDaysDateStr && isActiveApt(a))
+      .sort((a, b) => a.time.localeCompare(b.time));
+
+    const countBreakdown = (list) => {
+      let dental = 0;
+      let ortho = 0;
+      let beauty = 0;
+      let laser = 0;
+      list.forEach((apt) => {
+        const pt = patientMap[apt.patientId];
+        const det = getAppointmentSpecialtyDetails(pt, apt, 'ar');
+        if (det.categoryId === 'laser') laser++;
+        else if (det.categoryId === 'beauty') beauty++;
+        else if (det.categoryId === 'ortho') ortho++;
+        else dental++;
+      });
+      return { dental, ortho, beauty, laser };
+    };
+
+    return {
+      tomorrowApts,
+      twoDaysApts,
+      totalAlertsCount: tomorrowApts.length + twoDaysApts.length,
+      tomorrowBreakdown: countBreakdown(tomorrowApts),
+      twoDaysBreakdown: countBreakdown(twoDaysApts),
+    };
+  }, [clinicAppointments, tomorrowDateStr, twoDaysDateStr, patientMap]);
+
+  // Trigger Native Browser Notification Banner (Desktop / Android Phone)
+  const fireDeviceBrowserNotification = useCallback(
+    (forceManual = false) => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (window.Notification.permission !== 'granted') return;
+      const tCount = advanceAlerts.tomorrowApts.length;
+      const d2Count = advanceAlerts.twoDaysApts.length;
+      if (!forceManual && tCount === 0 && d2Count === 0) return;
+
+      const title =
+        lang === 'ar'
+          ? `🔔 تنبيه مواعيد (${currentClinic?.name || 'العيادة'})`
+          : `🔔 Upcoming Schedule (${currentClinic?.name || 'Clinic'})`;
+
+      const tomorrowNames = advanceAlerts.tomorrowApts
+        .slice(0, 3)
+        .map((a) => `${formatTime12h(a.time, lang)} ${patientMap[a.patientId]?.fullName || ''} (${a.type})`)
+        .join(' • ');
+
+      const body =
+        lang === 'ar'
+          ? `غداً (${tomorrowDateStr}): ${tCount} مراجعين | بعد يومين (${twoDaysDateStr}): ${d2Count} مراجعين${
+              tomorrowNames ? `\n${tomorrowNames}` : ''
+            }`
+          : `Tomorrow (${tomorrowDateStr}): ${tCount} patients | In 2 Days (${twoDaysDateStr}): ${d2Count} patients${
+              tomorrowNames ? `\n${tomorrowNames}` : ''
+            }`;
+
+      try {
+        new window.Notification(title, { body });
+      } catch (e) {
+        // Fallback on mobile browsers that restrict direct Notification constructor
+      }
+    },
+    [advanceAlerts, currentClinic?.name, lang, patientMap, tomorrowDateStr, twoDaysDateStr]
+  );
+
+  const handleRequestBrowserNotifPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      notify(
+        'هذا المتصفح لا يدعم إشعارات سطح المكتب المنبثقة — استخدم تنبيه واتساب أو النافذة التلقائية',
+        'Browser push notifications are not supported on this browser',
+        'error'
+      );
+      return;
+    }
+    try {
+      const perm = await window.Notification.requestPermission();
+      setBrowserNotifPerm(perm);
+      if (perm === 'granted') {
+        notify('تم تفعيل إشعارات الجهاز المنبثقة بنجاح!', 'Device browser notifications enabled!');
+        setTimeout(() => fireDeviceBrowserNotification(true), 300);
+      } else {
+        notify(
+          'تم حظر الإشعارات من المتصفح — يمكنك السماح بها من علامة القفل بجانب رابط الموقع',
+          'Notifications blocked in browser settings — allow them via the URL lock icon',
+          'error'
+        );
+      }
+    } catch (e) {
+      // ignore
+    }
+  };
+
+  // Auto-open Daily Briefing Modal & fire Browser Notification once per day when clinic loads and has 1-day or 2-day appointments!
+  useEffect(() => {
+    if (!currentClinic?.id || cloudBooting || cloudSyncing || subscriptionMeta.isExpired) return;
+    if (advanceAlerts.totalAlertsCount === 0) return;
+
+    const checkKey = `${currentClinic.id}_${todayStr}`;
+    if (dailyAutoPopupCheckedRef.current === checkKey) return;
+    dailyAutoPopupCheckedRef.current = checkKey;
+
+    try {
+      const storageKey = `clinicflow_briefing_dismissed_${checkKey}`;
+      const alreadyDismissedToday = localStorage.getItem(storageKey) === '1';
+      if (!alreadyDismissedToday) {
+        setShowDailyBriefingModal(true);
+        fireDeviceBrowserNotification(false);
+      }
+    } catch (e) {
+      setShowDailyBriefingModal(true);
+    }
+  }, [
+    currentClinic?.id,
+    cloudBooting,
+    cloudSyncing,
+    subscriptionMeta.isExpired,
+    advanceAlerts.totalAlertsCount,
+    todayStr,
+    fireDeviceBrowserNotification,
+  ]);
+
+  const handleDismissDailyBriefingForToday = () => {
+    if (currentClinic?.id) {
+      try {
+        localStorage.setItem(`clinicflow_briefing_dismissed_${currentClinic.id}_${todayStr}`, '1');
+      } catch (e) {
+        // ignore
+      }
+    }
+    setShowDailyBriefingModal(false);
+  };
+
+  // Build Detailed WhatsApp Briefing Message for Doctor or Assistant (1-Day Tomorrow / 2-Days Ahead / Combined)
+  const buildStaffBriefingText = useCallback(
+    (targetScope = 'both') => {
+      if (!currentClinic) return '';
+      const isAr = lang === 'ar';
+      const lines = [];
+
+      const formatAptLines = (list) =>
+        list.map((apt, i) => {
+          const pt = patientMap[apt.patientId];
+          const spec = getAppointmentSpecialtyDetails(pt, apt, lang);
+          const pay = pt ? getPaymentMeta(pt) : null;
+          const remTxt =
+            pay && pay.remaining > 0
+              ? isAr
+                ? ` | المتبقي: ${formatIQD(pay.remaining, 'ar')}`
+                : ` | Due: ${formatIQD(pay.remaining, 'en')}`
+              : '';
+          const prepTxt = spec.clinicalPrepSummary ? `\n   📋 ${spec.clinicalPrepSummary}` : '';
+          return `${i + 1}. ⏰ ${formatTime12h(apt.time, lang)} — ${pt?.fullName || '—'} (${pt?.phone || ''})\n   ${spec.badgeLabel} • ${
+            apt.type
+          }${remTxt}${prepTxt}`;
+        });
+
+      if (isAr) {
+        lines.push(`🔔 *تقرير تنبيه المواعيد القادمة — ${currentClinic.name}*`);
+        if (targetScope === 'tomorrow' || targetScope === 'both') {
+          const b = advanceAlerts.tomorrowBreakdown;
+          lines.push(
+            `\n📅 *مواعيد غداً (${getWeekdayName(tomorrowDateStr, 'ar', true)} ${tomorrowDateStr}) — الإجمالي: (${advanceAlerts.tomorrowApts.length}) مراجعين*`
+          );
+          if (advanceAlerts.tomorrowApts.length === 0) {
+            lines.push('لا توجد مواعيد مسجلة ليوم غد.');
+          } else {
+            lines.push(
+              `التوزيع: أسنان (${b.dental}) • تقويم (${b.ortho}) • تجميل (${b.beauty}) • ليزر (${b.laser})`
+            );
+            lines.push(...formatAptLines(advanceAlerts.tomorrowApts));
+          }
+        }
+        if (targetScope === 'twodays' || targetScope === 'both') {
+          const b2 = advanceAlerts.twoDaysBreakdown;
+          lines.push(
+            `\n🗓️ *تنبيه مبكر قبل يومين (${getWeekdayName(twoDaysDateStr, 'ar', true)} ${twoDaysDateStr}) — الإجمالي: (${advanceAlerts.twoDaysApts.length}) مراجعين*`
+          );
+          if (advanceAlerts.twoDaysApts.length === 0) {
+            lines.push('لا توجد مواعيد مسجلة لبعد يومين.');
+          } else {
+            lines.push(
+              `التوزيع: أسنان (${b2.dental}) • تقويم (${b2.ortho}) • تجميل (${b2.beauty}) • ليزر (${b2.laser})`
+            );
+            lines.push(...formatAptLines(advanceAlerts.twoDaysApts));
+          }
+        }
+      } else {
+        lines.push(`🔔 *Upcoming Appointments Briefing — ${currentClinic.name}*`);
+        if (targetScope === 'tomorrow' || targetScope === 'both') {
+          lines.push(
+            `\n📅 *TOMORROW (${getWeekdayName(tomorrowDateStr, 'en', true)} ${tomorrowDateStr}) — Total: ${advanceAlerts.tomorrowApts.length} patient(s)*`
+          );
+          if (advanceAlerts.tomorrowApts.length === 0) {
+            lines.push('No appointments scheduled for tomorrow.');
+          } else {
+            lines.push(...formatAptLines(advanceAlerts.tomorrowApts));
+          }
+        }
+        if (targetScope === 'twodays' || targetScope === 'both') {
+          lines.push(
+            `\n🗓️ *2 DAYS AHEAD (${getWeekdayName(twoDaysDateStr, 'en', true)} ${twoDaysDateStr}) — Total: ${advanceAlerts.twoDaysApts.length} patient(s)*`
+          );
+          if (advanceAlerts.twoDaysApts.length === 0) {
+            lines.push('No appointments scheduled 2 days from now.');
+          } else {
+            lines.push(...formatAptLines(advanceAlerts.twoDaysApts));
+          }
+        }
+      }
+
+      return lines.join('\n');
+    },
+    [currentClinic, lang, advanceAlerts, tomorrowDateStr, twoDaysDateStr, patientMap]
+  );
+
+  const sendStaffScheduleToWhatsApp = (targetScope = 'both') => {
+    const destPhone = formatIraqiWhatsAppPhone(staffAlertPhone || currentClinic?.phone || '');
+    if (!destPhone) {
+      notify(
+        'يرجى إدخال رقم واتساب الطبيب أو المساعد أولاً لإرسال جدول المواعيد',
+        'Please enter Doctor or Assistant WhatsApp number first',
+        'error'
+      );
+      return;
+    }
+    if (currentClinic?.id) {
+      try {
+        localStorage.setItem(`clinicflow_staff_alert_phone_${currentClinic.id}`, staffAlertPhone);
+      } catch (e) {
+        // ignore
+      }
+    }
+    const text = buildStaffBriefingText(targetScope);
+    window.open(`https://wa.me/${destPhone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  };
 
   const dentalPatientsCount = useMemo(
     () => clinicPatients.filter((p) => normalizeClinicalChart(p.clinicalChart).department !== 'beauty').length,
@@ -4716,7 +5746,14 @@ I would like to activate/renew my clinic subscription via SuperQi:
     { id: 'patients', ar: 'مرضى الأسنان', en: 'Dental Patients', icon: Users, badge: dentalPatientsCount },
     { id: 'beauty_patients', ar: 'مرضى التجميل والليزر', en: 'Beauty & Laser', icon: Sparkles, badge: beautyPatientsCount },
     { id: 'appointments', ar: 'المواعيد والتقويم', en: 'Appointments', icon: Calendar, badge: stats.todayApts.length },
-    { id: 'followups', ar: 'متابعة المراجعين', en: 'Follow-Ups', icon: Bell, badge: stats.pendingFollowUps.length },
+    {
+      id: 'alerts',
+      ar: 'تنبيهات الغد وبعد غد',
+      en: '1d & 2d Alerts',
+      icon: Bell,
+      badge: advanceAlerts.totalAlertsCount,
+    },
+    { id: 'followups', ar: 'متابعة المراجعين', en: 'Follow-Ups', icon: Clock, badge: stats.pendingFollowUps.length },
     { id: 'ai_receptionist', ar: 'المساعد الذكي للمرضى', en: 'Patient AI Bot', icon: Bot },
     { id: 'billing', ar: 'الباقات والاشتراك', en: 'Subscription', icon: CreditCard },
     { id: 'settings', ar: 'إعدادات العيادة', en: 'Settings', icon: Settings },
@@ -4868,6 +5905,29 @@ I would like to activate/renew my clinic subscription via SuperQi:
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Live 1-Day & 2-Day Advance Notification Bell */}
+            <button
+              type="button"
+              onClick={() => handleSelectNavTab('alerts')}
+              title={t(
+                `تنبيهات المواعيد القادمة: غداً (${advanceAlerts.tomorrowApts.length}) • بعد يومين (${advanceAlerts.twoDaysApts.length})`,
+                `Upcoming Alerts: Tomorrow (${advanceAlerts.tomorrowApts.length}) • In 2 Days (${advanceAlerts.twoDaysApts.length})`
+              )}
+              className={`relative inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition ${
+                advanceAlerts.totalAlertsCount > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 shadow-sm'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              <Bell className={`w-4 h-4 ${advanceAlerts.totalAlertsCount > 0 ? 'text-amber-600' : 'text-slate-500'}`} />
+              <span className="hidden md:inline">{t('تنبيهات الغد', 'Alerts')}</span>
+              {advanceAlerts.totalAlertsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-tight">
+                  {advanceAlerts.totalAlertsCount}
+                </span>
+              )}
+            </button>
+
             <button
               onClick={() => openBookAppointment()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition shadow-sm"
@@ -5002,6 +6062,48 @@ I would like to activate/renew my clinic subscription via SuperQi:
           {/* 1. DASHBOARD */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
+              {/* Smart 1-Day & 2-Day Advance Appointment Notification Strip */}
+              {advanceAlerts.totalAlertsCount > 0 && (
+                <div className="bg-gradient-to-r from-[#0f2942] via-[#153859] to-teal-800 text-white rounded-2xl p-4 sm:p-5 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center shrink-0 mt-0.5">
+                      <Bell className="w-5 h-5 text-amber-300" />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-extrabold text-sm sm:text-base">
+                          {t(
+                            `تنبيه المواعيد القادمة: غداً (${advanceAlerts.tomorrowApts.length}) مراجعين • بعد يومين (${advanceAlerts.twoDaysApts.length}) مراجعين`,
+                            `Upcoming Schedule Alert: Tomorrow (${advanceAlerts.tomorrowApts.length}) • In 2 Days (${advanceAlerts.twoDaysApts.length})`
+                          )}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-teal-100 leading-relaxed">
+                        {advanceAlerts.tomorrowApts.length > 0
+                          ? t(
+                              `مواعيد غداً (${getWeekdayName(tomorrowDateStr, 'ar', true)}): أسنان (${advanceAlerts.tomorrowBreakdown.dental}) • تقويم (${advanceAlerts.tomorrowBreakdown.ortho}) • تجميل (${advanceAlerts.tomorrowBreakdown.beauty}) • ليزر (${advanceAlerts.tomorrowBreakdown.laser})`,
+                              `Tomorrow (${getWeekdayName(tomorrowDateStr, 'en', true)}): Dental (${advanceAlerts.tomorrowBreakdown.dental}) • Ortho (${advanceAlerts.tomorrowBreakdown.ortho}) • Beauty (${advanceAlerts.tomorrowBreakdown.beauty}) • Laser (${advanceAlerts.tomorrowBreakdown.laser})`
+                            )
+                          : t(
+                              `لديك (${advanceAlerts.twoDaysApts.length}) مواعيد قادمة بعد يومين (${getWeekdayName(twoDaysDateStr, 'ar', true)} ${twoDaysDateStr}) جاهزة للتأكيد المبكر.`,
+                              `You have (${advanceAlerts.twoDaysApts.length}) appointments in 2 days (${twoDaysDateStr}) ready for early confirmation.`
+                            )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('alerts')}
+                      className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#0f2942] text-xs font-extrabold shadow-sm"
+                    >
+                      {t('عرض تفاصيل كل مريض وتنبيه السكرتير', 'View Patient Details & Notify Staff')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* KPI Cards */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
@@ -5211,6 +6313,25 @@ I would like to activate/renew my clinic subscription via SuperQi:
                     <option value="paid">{t('مدفوع بالكامل', 'Paid in Full')}</option>
                     <option value="unpaid">{t('غير مدفوع', 'Unpaid')}</option>
                   </select>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrashSearch('');
+                      setShowTrashBinModal(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold shrink-0 transition ${
+                      trashedPatients.length > 0
+                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                    title={t('سلة المحذوفات واستعادة المرضى المحذوفين بالخطأ', 'Trash Bin & Recover Deleted Patients')}
+                  >
+                    <Archive className="w-4 h-4" />
+                    <span>
+                      {t('سلة المحذوفات', 'Trash Bin')} ({trashedPatients.length})
+                    </span>
+                  </button>
 
                   <button
                     onClick={() => openAddPatient(activeTab === 'beauty_patients' ? 'beauty' : 'dental')}
@@ -5480,9 +6601,9 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               <Edit3 className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => setDeleteConfirm(pt)}
+                              onClick={() => setDeleteConfirm({ patient: pt, permanent: false })}
                               className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
-                              title={t('حذف', 'Delete')}
+                              title={t('نقل إلى سلة المحذوفات', 'Move to Trash Bin')}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -6507,6 +7628,366 @@ I would like to activate/renew my clinic subscription via SuperQi:
               )}
             </div>
           )}
+
+          {/* 3.5 SMART 1-DAY & 2-DAY ADVANCE APPOINTMENT NOTIFICATION CENTER */}
+          {activeTab === 'alerts' && (() => {
+            const renderAlertAppointmentCard = (apt, dayLabelAr, dayLabelEn) => {
+              const pt = patientMap[apt.patientId];
+              const spec = getAppointmentSpecialtyDetails(pt, apt, lang);
+              const st = STATUS_META[apt.status] || STATUS_META.scheduled;
+              const pay = pt ? getPaymentMeta(pt) : null;
+
+              return (
+                <div
+                  key={apt.id}
+                  className={`p-4 rounded-2xl border-2 transition flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 ${
+                    spec.isBeauty
+                      ? 'bg-purple-50/80 border-purple-300 hover:border-purple-500'
+                      : 'bg-emerald-50/75 border-emerald-300 hover:border-emerald-500'
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    {/* Clear Colored Time Box */}
+                    <div
+                      className={`px-3 py-2.5 rounded-xl text-white text-center min-w-[92px] shrink-0 shadow-sm ${
+                        spec.isBeauty ? 'bg-purple-700' : 'bg-emerald-700'
+                      }`}
+                    >
+                      <p className="text-xs sm:text-sm font-extrabold" dir="ltr">
+                        {formatTime12h(apt.time, lang)}
+                      </p>
+                      <p className="text-[10px] text-white/85 mt-0.5">
+                        {apt.duration} {t('دقيقة', 'min')}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => pt && setSelectedPatientId(pt.id)}
+                          className="font-extrabold text-sm sm:text-base hover:underline text-right break-words"
+                          style={{ color: spec.isBeauty ? '#581c87' : '#064e3b' }}
+                        >
+                          {pt?.fullName || t('مريض غير معروف', 'Unknown Patient')}
+                        </button>
+
+                        {/* Exact Specialty Badge: Ortho / Laser / Beauty / Endo / Crown / Dental */}
+                        <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${spec.badgeCls}`}>
+                          {spec.badgeLabel}
+                        </span>
+
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${st.cls}`}>
+                          {lang === 'ar' ? st.ar : st.en}
+                        </span>
+
+                        {pt?.phone && (
+                          <span className="text-xs text-slate-600 font-mono" dir="ltr">
+                            {pt.phone}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Exact Reason / Procedure */}
+                      <p className={`text-xs sm:text-sm font-extrabold ${spec.isBeauty ? 'text-purple-950' : 'text-emerald-950'}`}>
+                        {t('سبب المراجعة / الجلسة:', 'Coming For:')}{' '}
+                        <span className="underline decoration-dotted underline-offset-4">{apt.type}</span>
+                      </p>
+
+                      {/* Clinical Chart Context (So Doctor remembers even if booked 1 month ago!) */}
+                      {spec.clinicalPrepSummary && (
+                        <p className="text-xs text-slate-700 bg-white/85 px-3 py-1.5 rounded-xl border border-slate-200/90 leading-relaxed">
+                          📋 <strong>{t('تفاصيل الملف السريري:', 'Chart Details:')}</strong> {spec.clinicalPrepSummary}
+                        </p>
+                      )}
+
+                      {/* Remaining Balance Reminder for Receptionist / Doctor */}
+                      {pay && (pay.total > 0 || pay.paid > 0) && (
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] pt-0.5">
+                          <span className="text-slate-600">
+                            {t('الكلي:', 'Total:')} <strong>{formatIQD(pay.total, lang)}</strong>
+                          </span>
+                          <span className="text-emerald-700">
+                            {t('الواصل:', 'Paid:')} <strong>{formatIQD(pay.paid, lang)}</strong>
+                          </span>
+                          {pay.remaining > 0 ? (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-extrabold border border-amber-300">
+                              {t('متبقي بذمته:', 'Remaining Due:')} {formatIQD(pay.remaining, lang)}
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700 font-bold">✓ {t('مسدد بالكامل', 'Paid in Full')}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Quick Confirmation & Patient Reminder Controls */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {apt.status !== 'confirmed' ? (
+                      <button
+                        type="button"
+                        onClick={() => updateAppointmentStatus(apt.id, 'confirmed')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-teal-800 border border-teal-300 text-xs font-extrabold"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t('تثبيت كمؤكد', 'Mark Confirmed')}</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{t('تم التأكيد', 'Confirmed')}</span>
+                      </span>
+                    )}
+
+                    {pt && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const customReminder =
+                            lang === 'ar'
+                              ? `مرحباً ${pt.fullName}،\nنود تذكيركم بموعدكم (${dayLabelAr} • ${getWeekdayName(
+                                  apt.date,
+                                  'ar',
+                                  true
+                                )} ${apt.date}) في ${currentClinic.name} الساعة ${formatTime12h(
+                                  apt.time,
+                                  'ar'
+                                )} بخصوص (${apt.type}).\nيرجى الرد لتأكيد الحضور، ونتمنى لكم دوام الصحة والعافية!`
+                              : `Hello ${pt.fullName},\nThis is a reminder of your appointment (${dayLabelEn}, ${
+                                  apt.date
+                                }) at ${currentClinic.name} at ${formatTime12h(apt.time, 'en')} for (${
+                                  apt.type
+                                }).\nPlease reply to confirm your attendance!`;
+                          setCopiedText(false);
+                          setWhatsAppModal({
+                            patient: pt,
+                            appointment: apt,
+                            mode: 'appointment',
+                            phone: formatIraqiWhatsAppPhone(pt.phone),
+                            message: customReminder,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>{t('تذكير المريض واتساب', 'Remind Patient')}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openTransferAppointment(apt, 'move')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold"
+                      title={t('تأجيل أو نقل الموعد ليوم آخر', 'Reschedule to another day')}
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>{t('تأجيل', 'Move')}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            };
+
+            return (
+              <div className="space-y-6">
+                {/* Top Control Panel: Device Push Alert Toggle + Doctor/Assistant WhatsApp Daily Briefing */}
+                <div className="bg-gradient-to-r from-[#0f2942] to-teal-900 text-white rounded-3xl p-5 sm:p-6 shadow-md space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-xs font-extrabold">
+                        <Bell className="w-3.5 h-3.5" />
+                        {t('نظام التنبيه المبكر (قبل يومين + قبل يوم واحد)', '2-Day & 1-Day Advance Appointment Alerts')}
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-extrabold">
+                        {t(
+                          'تنبيهات مواعيد الطبيب والمساعد — حتى للمواعيد المحجوزة قبل شهر أو أكثر',
+                          'Doctor & Assistant Schedule Briefing — Never Forget Long-Term Bookings'
+                        )}
+                      </h3>
+                      <p className="text-xs text-teal-100 leading-relaxed max-w-3xl">
+                        {t(
+                          'يجمع النظام تلقائياً كل المواعيد القادمة غداً (قبل ٢٤ ساعة) وبعد يومين (قبل ٤٨ ساعة) مع عدد المراجعين وتفاصيل كل مريض (تقويم، ليزر، تجميل، عصب، تركيبات) لتنبيه الطبيب والسكرتير وتأكيد حضور المرضى.',
+                          'Automatically compiles every appointment scheduled Tomorrow (24h ahead) and In 2 Days (48h ahead) with total patient counts and exact specialty/chart details (Ortho, Laser, Beauty, Endo, Crown).'
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Device Browser Notification Permission Button */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {browserNotifPerm === 'granted' ? (
+                        <button
+                          type="button"
+                          onClick={() => fireDeviceBrowserNotification(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-300/40 text-emerald-100 text-xs font-extrabold"
+                        >
+                          <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                          <span>{t('إشعارات الجهاز مفعلة (اضغط للتجربة)', 'Device Alerts ON (Tap to Test)')}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleRequestBrowserNotifPermission}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#0f2942] text-xs font-extrabold shadow-sm"
+                        >
+                          <Bell className="w-4 h-4" />
+                          <span>{t('تفعيل إشعارات الموبايل / الحاسبة المنبثقة', 'Enable Device Pop-up Alerts')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Send Complete Schedule Briefing to Doctor or Assistant WhatsApp */}
+                  <div className="pt-3 border-t border-white/15 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
+                      <label className="text-xs font-bold text-teal-200 shrink-0">
+                        {t('رقم واتساب الطبيب أو المساعد لاستلام جدول المواعيد:', 'Doctor / Assistant WhatsApp for Daily Briefing:')}
+                      </label>
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        placeholder="0770..."
+                        value={staffAlertPhone}
+                        onChange={(e) => {
+                          setStaffAlertPhone(e.target.value);
+                          if (currentClinic?.id) {
+                            try {
+                              localStorage.setItem(`clinicflow_staff_alert_phone_${currentClinic.id}`, e.target.value);
+                            } catch (err) {
+                              // ignore
+                            }
+                          }
+                        }}
+                        className="px-3 py-2 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-xs font-mono max-w-[200px] focus:outline-none focus:border-amber-300"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => sendStaffScheduleToWhatsApp('tomorrow')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold shadow-sm"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>{t('إرسال جدول غداً للطبيب/المساعد', 'Send Tomorrow Briefing (WA)')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => sendStaffScheduleToWhatsApp('both')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 text-xs font-bold"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{t('إرسال ملخص (غداً + بعد يومين)', 'Send Full 2-Day Report')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(buildStaffBriefingText('both'));
+                          notify('تم نسخ تقرير مواعيد الغد وبعد غد بالكامل!', 'Copied full 1-day & 2-day briefing!');
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-teal-100 text-xs font-bold"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('نسخ التقرير', 'Copy')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* ========================================================= */}
+                {/* SECTION 1: TOMORROW'S SCHEDULE (1 DAY BEFORE ALERT)       */}
+                {/* ========================================================= */}
+                <div className="bg-white rounded-3xl border-2 border-teal-500/40 shadow-sm p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-extrabold">
+                          {t('تنبيه قبل يوم واحد (غداً)', '1-Day Before Alert (Tomorrow)')}
+                        </span>
+                        <h4 className="font-extrabold text-base sm:text-lg text-[#0f2942]">
+                          {getWeekdayName(tomorrowDateStr, lang, true)} • {tomorrowDateStr}
+                        </h4>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1">
+                        {t(
+                          `إجمالي مراجعي يوم غد: (${advanceAlerts.tomorrowApts.length}) مراجعين — أسنان (${advanceAlerts.tomorrowBreakdown.dental}) • تقويم (${advanceAlerts.tomorrowBreakdown.ortho}) • تجميل (${advanceAlerts.tomorrowBreakdown.beauty}) • ليزر (${advanceAlerts.tomorrowBreakdown.laser})`,
+                          `Total patients tomorrow: (${advanceAlerts.tomorrowApts.length}) — Dental (${advanceAlerts.tomorrowBreakdown.dental}) • Ortho (${advanceAlerts.tomorrowBreakdown.ortho}) • Beauty (${advanceAlerts.tomorrowBreakdown.beauty}) • Laser (${advanceAlerts.tomorrowBreakdown.laser})`
+                        )}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openBookAppointment({ date: tomorrowDateStr })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-extrabold"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t('+ حجز موعد ليوم غد', '+ Add Tomorrow Appt')}</span>
+                    </button>
+                  </div>
+
+                  {advanceAlerts.tomorrowApts.length === 0 ? (
+                    <div className="text-center py-8 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-400">
+                      {t('لا توجد مواعيد مسجلة ليوم غد حتى الآن', 'No appointments scheduled for tomorrow yet')}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {advanceAlerts.tomorrowApts.map((apt) =>
+                        renderAlertAppointmentCard(apt, 'غداً', 'Tomorrow')
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ========================================================= */}
+                {/* SECTION 2: 2 DAYS BEFORE ALERT (48-HOUR ADVANCE NOTICE)   */}
+                {/* ========================================================= */}
+                <div className="bg-white rounded-3xl border-2 border-indigo-400/40 shadow-sm p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-extrabold">
+                          {t('تنبيه مبكر قبل يومين (بعد غد)', '2-Days Before Alert (48h Ahead)')}
+                        </span>
+                        <h4 className="font-extrabold text-base sm:text-lg text-[#0f2942]">
+                          {getWeekdayName(twoDaysDateStr, lang, true)} • {twoDaysDateStr}
+                        </h4>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1">
+                        {t(
+                          `إجمالي المراجعين بعد يومين: (${advanceAlerts.twoDaysApts.length}) مراجعين — أسنان (${advanceAlerts.twoDaysBreakdown.dental}) • تقويم (${advanceAlerts.twoDaysBreakdown.ortho}) • تجميل (${advanceAlerts.twoDaysBreakdown.beauty}) • ليزر (${advanceAlerts.twoDaysBreakdown.laser})`,
+                          `Total patients in 2 days: (${advanceAlerts.twoDaysApts.length}) — Dental (${advanceAlerts.twoDaysBreakdown.dental}) • Ortho (${advanceAlerts.twoDaysBreakdown.ortho}) • Beauty (${advanceAlerts.twoDaysBreakdown.beauty}) • Laser (${advanceAlerts.twoDaysBreakdown.laser})`
+                        )}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openBookAppointment({ date: twoDaysDateStr })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-extrabold"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t('+ حجز موعد بعد يومين', '+ Add Appt in 2 Days')}</span>
+                    </button>
+                  </div>
+
+                  {advanceAlerts.twoDaysApts.length === 0 ? (
+                    <div className="text-center py-8 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-400">
+                      {t('لا توجد مواعيد مسجلة لبعد يومين حالياً', 'No appointments scheduled 2 days from today')}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {advanceAlerts.twoDaysApts.map((apt) =>
+                        renderAlertAppointmentCard(apt, 'بعد يومين', 'In 2 Days')
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 4. FOLLOW-UPS */}
           {activeTab === 'followups' && (
@@ -7540,6 +9021,149 @@ I would like to activate/renew my clinic subscription via SuperQi:
               >
                 {savingBusy ? t('جاري الحفظ...', 'Saving...') : t('حفظ ومزامنة الإعدادات', 'Save & Sync Settings')}
               </button>
+
+              {/* DATA PROTECTION: 1-CLICK BACKUP (JSON + EXCEL CSV), RESTORE & SOFT-DELETE TRASH BIN */}
+              <div className="pt-6 border-t border-slate-200 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-extrabold mb-1">
+                      <Shield className="w-3.5 h-3.5 text-emerald-600" />
+                      {t('حماية بيانات العيادة والنسخ الاحتياطي', 'Clinic Data Protection & Offline Backup')}
+                    </span>
+                    <h4 className="font-extrabold text-base text-[#0f2942]">
+                      {t(
+                        'نسخة احتياطية بضغطة زر (Excel + JSON) واستعادة البيانات وسلة المحذوفات',
+                        '1-Click Clinic Backup (Excel + JSON), Restore & Trash Bin'
+                      )}
+                    </h4>
+                    <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                      {t(
+                        'احتفظ بنسخة احتياطية كاملة على حاسبتك أو موبايلك في أي وقت (تشمل المرضى، الأقساط، المواعيد، ومخططات الأسنان والتجميل)، أو استعد أي ملف محذوف بالخطأ.',
+                        'Download a complete offline copy to your PC or phone anytime (patients, IQD balances, appointments, and clinical charts), or restore accidentally deleted records.'
+                      )}
+                    </p>
+                  </div>
+                  {lastBackupAt && (
+                    <span className="text-[11px] font-bold px-3 py-1 rounded-xl bg-slate-100 text-slate-700 border border-slate-200" dir="ltr">
+                      {t('آخر نسخة:', 'Last backup:')} {lastBackupAt}
+                    </span>
+                  )}
+                </div>
+
+                {/* Hidden File Input for JSON Restore */}
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleSelectBackupFile}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Card A: Full Restorable JSON Backup */}
+                  <div className="p-4 rounded-2xl bg-teal-50/60 border border-teal-200 space-y-2.5 flex flex-col justify-between">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#0f2942]">
+                        1. {t('النسخة الشاملة للاستعادة الكاملة (JSON)', 'Full Restorable Clinic Backup (JSON)')}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {t(
+                          `يحفظ جميع المرضى (${allClinicPatients.length}) والمواعيد (${allClinicAppointments.length}) والسجلات السريرية التخصصية بملف واحد قابل للاستعادة.`,
+                          `Saves all patients (${allClinicPatients.length}), appointments (${allClinicAppointments.length}), and specialty charts into one restorable file.`
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadJsonBackup}
+                      className="w-full py-2.5 px-3.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      <Download className="w-4 h-4 text-teal-300" />
+                      <span>{t('تنزيل النسخة الاحتياطية الكاملة (JSON)', 'Download Full Backup (.json)')}</span>
+                    </button>
+                  </div>
+
+                  {/* Card B: Arabic-Safe Excel CSV Exports */}
+                  <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-2.5 flex flex-col justify-between">
+                    <div>
+                      <p className="text-xs font-extrabold text-emerald-950">
+                        2. {t('تصدير الجداول لبرنامج إكسل (Excel CSV)', 'Export Spreadsheets for Excel (CSV)')}
+                      </p>
+                      <p className="text-[11px] text-emerald-900/80 mt-0.5">
+                        {t(
+                          'يدعم اللغة العربية بالكامل داخل Microsoft Excel لمراجعة حسابات المرضى والأقساط وجدول المواعيد أو طباعتها.',
+                          'Arabic-ready UTF-8 CSV files that open cleanly in Microsoft Excel for accounting review or printing.'
+                        )}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadExcelCsvBackup}
+                        className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('المرضى والحسابات CSV', 'Patients & IQD CSV')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadAppointmentsCsvBackup}
+                        className="py-2 px-2.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('جدول المواعيد CSV', 'Appointments CSV')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Card C: Restore from Backup + Open Soft-Delete Trash Bin */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#0f2942]">
+                        3. {t('استعادة البيانات من ملف نسخة احتياطية', 'Restore from Backup File')}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {t('يدمج ويعيد أي مرضى أو مواعيد مفقودة بدون تكرار', 'Safely restores missing records without duplicates')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-[#0f2942] border border-slate-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
+                    >
+                      <Upload className="w-4 h-4 text-teal-600" />
+                      <span>{t('رفع ملف (.json)', 'Restore .json')}</span>
+                    </button>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-amber-950">
+                        4. {t('سلة المحذوفات (استعادة المرضى)', 'Trash Bin (Recover Patients)')}
+                      </p>
+                      <p className="text-[11px] text-amber-900/80 mt-0.5">
+                        {t(
+                          `يوجد حالياً (${trashedPatients.length}) ملف في سلة المحذوفات قابل للاستعادة الفورية`,
+                          `${trashedPatients.length} deleted patient record(s) ready for 1-tap recovery`
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTrashSearch('');
+                        setShowTrashBinModal(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
+                    >
+                      <Archive className="w-4 h-4" />
+                      <span>{t('فتح السلة', 'Open Trash')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -10282,31 +11906,488 @@ ${snippet}` : snippet,
         </div>
       )}
 
-      {/* MODAL: DELETE CONFIRMATION */}
-      {deleteConfirm && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
-            <h3 className="font-bold text-base text-[#0f2942]">
-              {t('تأكيد حذف سجل المريض', 'Confirm Patient Deletion')}
-            </h3>
-            <p className="text-xs text-slate-600">
+      {/* MODAL: SOFT-DELETE (MOVE TO TRASH) OR PERMANENT DELETE CONFIRMATION */}
+      {deleteConfirm && (() => {
+        const targetPt = deleteConfirm.patient || deleteConfirm;
+        const isPerm = Boolean(deleteConfirm.permanent);
+
+        return (
+          <div className="fixed inset-0 z-[60] bg-slate-900/55 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    isPerm ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-700'
+                  }`}
+                >
+                  {isPerm ? <Trash2 className="w-5 h-5" /> : <Archive className="w-5 h-5" />}
+                </div>
+                <h3 className="font-extrabold text-base text-[#0f2942]">
+                  {isPerm
+                    ? t('حذف نهائي من السحابة', 'Permanent Cloud Deletion')
+                    : t('نقل المريض إلى سلة المحذوفات', 'Move Patient to Trash Bin')}
+                </h3>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {isPerm
+                  ? t(
+                      `تحذير: سيتم مسح ملف (${targetPt.fullName}) وجميع مواعيده نهائياً من قاعدة البيانات ولا يمكن التراجع إلا عبر ملف نسخة احتياطية.`,
+                      `Warning: (${targetPt.fullName}) and all linked appointments will be permanently erased from the cloud database.`
+                    )
+                  : t(
+                      `سيتم إخفاء ملف (${targetPt.fullName}) ونقله بأمان إلى سلة المحذوفات. تبقى حساباته ومواعيده ومخطط أسنانه محفوظة ويمكنك استعادتها بضغطة زر في أي وقت.`,
+                      `(${targetPt.fullName}) will be moved safely to the Trash Bin. Their clinical chart, IQD balance, and appointments remain intact and can be restored in 1 tap anytime.`
+                    )}
+              </p>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  {t('إلغاء', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    isPerm
+                      ? handlePermanentDeletePatient(targetPt.id)
+                      : handleSoftDeletePatient(targetPt.id)
+                  }
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-extrabold shadow-sm ${
+                    isPerm ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  {isPerm
+                    ? t('نعم، حذف نهائي للأبد', 'Delete Forever')
+                    : t('نقل إلى سلة المحذوفات', 'Move to Trash Bin')}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: SOFT-DELETE TRASH BIN (1-TAP PATIENT RECOVERY) */}
+      {showTrashBinModal && (() => {
+        const q = normalizeDigits(trashSearch).trim().toLowerCase();
+        const visibleTrashed = trashedPatients.filter((p) => {
+          if (!q) return true;
+          return (
+            (p.fullName || '').toLowerCase().includes(q) ||
+            normalizeDigits(p.phone || '').includes(q)
+          );
+        });
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4 my-4 sm:my-auto max-h-[90vh] flex flex-col">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
+                <div>
+                  <h3 className="font-extrabold text-base sm:text-lg text-[#0f2942] flex items-center gap-2">
+                    <Archive className="w-5 h-5 text-amber-600" />
+                    <span>
+                      {t('سلة المحذوفات واستعادة المرضى', 'Trash Bin & Patient Recovery')} ({trashedPatients.length})
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {t(
+                      'اضغط (استعادة المريض) لإرجاع ملف المريض وسجله السريري وحساباته ومواعيده فوراً.',
+                      'Tap "Restore Patient" to immediately recover the patient, their clinical chart, IQD balance, and appointments.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTrashBinModal(false)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {trashedPatients.length > 0 && (
+                <div className="relative shrink-0">
+                  <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3.5" />
+                  <input
+                    type="text"
+                    value={trashSearch}
+                    onChange={(e) => setTrashSearch(e.target.value)}
+                    placeholder={t('ابحث في سلة المحذوفات بالاسم أو الرقم...', 'Search deleted patients by name or phone...')}
+                    className="w-full pr-10 pl-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm"
+                  />
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                {visibleTrashed.length === 0 ? (
+                  <div className="text-center py-12 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-400 space-y-1">
+                    <p className="font-bold text-slate-500">
+                      {t('سلة المحذوفات فارغة حالياً', 'Trash Bin is empty')}
+                    </p>
+                    <p>
+                      {t(
+                        'أي مريض يتم حذفه بالخطأ سيظهر هنا لحمايته من الضياع.',
+                        'Any patient deleted by mistake will appear here safely for 1-tap recovery.'
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  visibleTrashed.map((pt) => {
+                    const cc = normalizeClinicalChart(pt.clinicalChart);
+                    const isBty = cc.department === 'beauty';
+                    const pay = getPaymentMeta(pt);
+                    const linkedAptsCount = allClinicAppointments.filter((a) => a.patientId === pt.id).length;
+                    const deletedDateDisplay = cc.deletedAt ? cc.deletedAt.slice(0, 10) : '';
+
+                    return (
+                      <div
+                        key={pt.id}
+                        className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-sm text-[#0f2942] break-words">
+                              {pt.fullName}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                isBty
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                  : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              }`}
+                            >
+                              {isBty ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
+                            </span>
+                            <span className="text-xs font-mono text-slate-500" dir="ltr">
+                              {pt.phone}
+                            </span>
+                          </div>
+
+                          <p className="text-[11px] text-slate-600">
+                            {t('الكلي:', 'Total:')} <strong>{formatIQD(pay.total, lang)}</strong> •{' '}
+                            {t('المدفوع:', 'Paid:')} <strong>{formatIQD(pay.paid, lang)}</strong> •{' '}
+                            {t('المواعيد المحفوظة:', 'Saved Appts:')} <strong>{linkedAptsCount}</strong>
+                            {deletedDateDisplay && (
+                              <span className="text-slate-400">
+                                {' '}
+                                • {t('حُذف يوم:', 'Deleted:')} {deletedDateDisplay}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleRestorePatient(pt.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{t('استعادة المريض', 'Restore Patient')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteConfirm({ patient: pt, permanent: true })}
+                            className="px-2.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold"
+                            title={t('حذف نهائي من السحابة', 'Delete Forever')}
+                          >
+                            {t('حذف نهائي', 'Purge')}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-100 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowTrashBinModal(false)}
+                  className="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  {t('إغلاق', 'Close')}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: AUTOMATIC DAILY BRIEFING POPUP (1-DAY TOMORROW & 2-DAY ADVANCE ALERTS) */}
+      {showDailyBriefingModal && advanceAlerts.totalAlertsCount > 0 && (
+        <div className="fixed inset-0 z-[58] bg-slate-900/60 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4 my-4 sm:my-auto max-h-[90vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shrink-0">
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base sm:text-lg text-[#0f2942]">
+                    {t('تنبيه المواعيد القادمة للطبيب والمساعد', 'Upcoming Appointments Briefing')}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      `غداً (${advanceAlerts.tomorrowApts.length}) مراجعين • بعد يومين (${advanceAlerts.twoDaysApts.length}) مراجعين`,
+                      `Tomorrow: ${advanceAlerts.tomorrowApts.length} patient(s) • In 2 Days: ${advanceAlerts.twoDaysApts.length} patient(s)`
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissDailyBriefingForToday}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+              {/* 1-Day Before (Tomorrow) List */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-200 px-3.5 py-2 rounded-xl">
+                  <span className="text-xs font-extrabold text-rose-900">
+                    📅 {t(`غداً (${getWeekdayName(tomorrowDateStr, 'ar', true)} ${tomorrowDateStr})`, `Tomorrow (${getWeekdayName(tomorrowDateStr, 'en', true)} ${tomorrowDateStr})`)}
+                  </span>
+                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-rose-600 text-white">
+                    {advanceAlerts.tomorrowApts.length} {t('مراجعين', 'patients')}
+                  </span>
+                </div>
+
+                {advanceAlerts.tomorrowApts.length === 0 ? (
+                  <p className="text-xs text-slate-400 px-2 py-2">
+                    {t('لا توجد مواعيد مسجلة ليوم غد.', 'No appointments scheduled for tomorrow.')}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {advanceAlerts.tomorrowApts.map((apt) => {
+                      const pt = patientMap[apt.patientId];
+                      const spec = getAppointmentSpecialtyDetails(pt, apt, lang);
+                      return (
+                        <div
+                          key={apt.id}
+                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                            spec.isBeauty
+                              ? 'bg-purple-50/80 border-purple-200'
+                              : 'bg-emerald-50/75 border-emerald-200'
+                          }`}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded text-white text-[11px] font-extrabold ${
+                                  spec.isBeauty ? 'bg-purple-700' : 'bg-emerald-700'
+                                }`}
+                                dir="ltr"
+                              >
+                                {formatTime12h(apt.time, lang)}
+                              </span>
+                              <strong className="text-xs sm:text-sm text-[#0f2942]">{pt?.fullName || '—'}</strong>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${spec.badgeCls}`}>
+                                {spec.badgeLabel}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-slate-800">
+                              {t('السبب:', 'For:')} {apt.type}
+                              {spec.clinicalPrepSummary ? ` — (${spec.clinicalPrepSummary})` : ''}
+                            </p>
+                          </div>
+                          {pt?.phone && (
+                            <span className="text-[11px] font-mono text-slate-500 shrink-0" dir="ltr">
+                              {pt.phone}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 2-Days Before List */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50 border border-indigo-200 px-3.5 py-2 rounded-xl">
+                  <span className="text-xs font-extrabold text-indigo-950">
+                    🗓️ {t(`بعد يومين (${getWeekdayName(twoDaysDateStr, 'ar', true)} ${twoDaysDateStr})`, `In 2 Days (${getWeekdayName(twoDaysDateStr, 'en', true)} ${twoDaysDateStr})`)}
+                  </span>
+                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                    {advanceAlerts.twoDaysApts.length} {t('مراجعين', 'patients')}
+                  </span>
+                </div>
+
+                {advanceAlerts.twoDaysApts.length === 0 ? (
+                  <p className="text-xs text-slate-400 px-2 py-2">
+                    {t('لا توجد مواعيد مسجلة لبعد يومين.', 'No appointments scheduled in 2 days.')}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {advanceAlerts.twoDaysApts.map((apt) => {
+                      const pt = patientMap[apt.patientId];
+                      const spec = getAppointmentSpecialtyDetails(pt, apt, lang);
+                      return (
+                        <div
+                          key={apt.id}
+                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                            spec.isBeauty
+                              ? 'bg-purple-50/70 border-purple-200'
+                              : 'bg-emerald-50/70 border-emerald-200'
+                          }`}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded text-white text-[11px] font-extrabold ${
+                                  spec.isBeauty ? 'bg-purple-700' : 'bg-emerald-700'
+                                }`}
+                                dir="ltr"
+                              >
+                                {formatTime12h(apt.time, lang)}
+                              </span>
+                              <strong className="text-xs sm:text-sm text-[#0f2942]">{pt?.fullName || '—'}</strong>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${spec.badgeCls}`}>
+                                {spec.badgeLabel}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-slate-800">
+                              {t('السبب:', 'For:')} {apt.type}
+                              {spec.clinicalPrepSummary ? ` — (${spec.clinicalPrepSummary})` : ''}
+                            </p>
+                          </div>
+                          {pt?.phone && (
+                            <span className="text-[11px] font-mono text-slate-500 shrink-0" dir="ltr">
+                              {pt.phone}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 shrink-0">
+              <button
+                type="button"
+                onClick={() => sendStaffScheduleToWhatsApp('both')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{t('إرسال الجدول لواتساب الطبيب/المساعد', 'Send Briefing to Staff WhatsApp')}</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDismissDailyBriefingForToday();
+                    setActiveTab('alerts');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-xs font-extrabold"
+                >
+                  {t('فتح مركز التنبيهات وتأكيد المرضى', 'Open Alerts & Confirm Patients')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissDailyBriefingForToday}
+                  className="px-4 py-2 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold"
+                >
+                  {t('تم الاطلاع ✓', 'Got It ✓')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: RESTORE CLINIC BACKUP (.JSON) PREVIEW & CONFIRMATION */}
+      {restorePreviewModal && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/55 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-[#0f2942]">
+                    {t('تأكيد استعادة النسخة الاحتياطية', 'Confirm Backup Restore')}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-mono truncate max-w-[240px]" dir="ltr">
+                    {restorePreviewModal.fileName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !restoringBusy && setRestorePreviewModal(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">{t('اسم العيادة بالملف:', 'Backup Clinic:')}</span>
+                <strong className="text-[#0f2942]">{restorePreviewModal.summary.clinicName}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">{t('تاريخ النسخة:', 'Exported At:')}</span>
+                <strong className="text-slate-700 font-mono" dir="ltr">
+                  {String(restorePreviewModal.summary.exportedAt).slice(0, 16).replace('T', ' ')}
+                </strong>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-2 text-center">
+                <div className="bg-white p-2 rounded-xl border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">{t('المرضى', 'Patients')}</span>
+                  <strong className="text-sm text-[#0f2942]">{restorePreviewModal.summary.patientsCount}</strong>
+                </div>
+                <div className="bg-white p-2 rounded-xl border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">{t('المواعيد', 'Appts')}</span>
+                  <strong className="text-sm text-teal-700">{restorePreviewModal.summary.appointmentsCount}</strong>
+                </div>
+                <div className="bg-white p-2 rounded-xl border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">{t('المتابعات', 'Follow-Ups')}</span>
+                  <strong className="text-sm text-amber-700">{restorePreviewModal.summary.followUpsCount}</strong>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 p-3 rounded-xl leading-relaxed">
+              ✓{' '}
               {t(
-                `هل أنت متأكد من حذف ملف (${deleteConfirm.fullName}) وجميع مواعيده المرتبطة من السحابة؟`,
-                `Are you sure you want to permanently delete (${deleteConfirm.fullName}) and all linked appointments?`
+                'استعادة ذكية وآمنة: لن يتم مسح أي بيانات حالية في عيادتك؛ سيتم فقط استرجاع المرضى والمواعيد المفقودة بدون أي تكرار.',
+                'Smart non-destructive merge: keeps all current records and only restores missing or trashed patients, charts, and appointments without duplicates.'
               )}
             </p>
-            <div className="flex justify-end gap-2">
+
+            <div className="flex justify-end gap-2 pt-1">
               <button
-                onClick={() => setDeleteConfirm(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                type="button"
+                disabled={restoringBusy}
+                onClick={() => setRestorePreviewModal(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-50"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
-                onClick={() => handleDeletePatient(deleteConfirm.id)}
-                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold"
+                type="button"
+                disabled={restoringBusy}
+                onClick={handleConfirmRestoreBackup}
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm disabled:opacity-60 inline-flex items-center gap-1.5"
               >
-                {t('نعم، حذف نهائي', 'Delete Permanently')}
+                <RotateCcw className={`w-3.5 h-3.5 ${restoringBusy ? 'animate-spin' : ''}`} />
+                <span>
+                  {restoringBusy
+                    ? t('جاري الاستعادة والمزامنة...', 'Restoring & Syncing...')
+                    : t('تأكيد واستعادة البيانات الآن', 'Restore Backup Now')}
+                </span>
               </button>
             </div>
           </div>
