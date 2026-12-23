@@ -484,9 +484,139 @@ const BEAUTY_ZONE_PRESETS = [
   { ar: 'كامل الجسم / ليزر (Body Laser)', en: 'Full Body / Laser Zones' },
 ];
 
-function getEmptyClinicalChart(dept = 'dental') {
+const DOCTORS_STORAGE_MARKER = '||DOCTORS_JSON:';
+
+const DOCTOR_COLOR_THEMES = {
+  teal: {
+    id: 'teal',
+    ar: 'تركوازي',
+    en: 'Teal',
+    dot: 'bg-teal-500',
+    badge: 'bg-teal-50 text-teal-900 border-teal-300',
+    activePill: 'bg-teal-700 text-white border-teal-800',
+    cardBorder: 'border-teal-300',
+  },
+  indigo: {
+    id: 'indigo',
+    ar: 'نيلي',
+    en: 'Indigo',
+    dot: 'bg-indigo-500',
+    badge: 'bg-indigo-50 text-indigo-900 border-indigo-300',
+    activePill: 'bg-indigo-700 text-white border-indigo-800',
+    cardBorder: 'border-indigo-300',
+  },
+  purple: {
+    id: 'purple',
+    ar: 'بنفسجي',
+    en: 'Purple',
+    dot: 'bg-purple-500',
+    badge: 'bg-purple-50 text-purple-900 border-purple-300',
+    activePill: 'bg-purple-700 text-white border-purple-800',
+    cardBorder: 'border-purple-300',
+  },
+  emerald: {
+    id: 'emerald',
+    ar: 'أخضر زمردي',
+    en: 'Emerald',
+    dot: 'bg-emerald-500',
+    badge: 'bg-emerald-50 text-emerald-900 border-emerald-300',
+    activePill: 'bg-emerald-700 text-white border-emerald-800',
+    cardBorder: 'border-emerald-300',
+  },
+  amber: {
+    id: 'amber',
+    ar: 'ذهبي',
+    en: 'Amber',
+    dot: 'bg-amber-500',
+    badge: 'bg-amber-50 text-amber-900 border-amber-300',
+    activePill: 'bg-amber-600 text-white border-amber-700',
+    cardBorder: 'border-amber-300',
+  },
+  rose: {
+    id: 'rose',
+    ar: 'وردي',
+    en: 'Rose',
+    dot: 'bg-rose-500',
+    badge: 'bg-rose-50 text-rose-900 border-rose-300',
+    activePill: 'bg-rose-700 text-white border-rose-800',
+    cardBorder: 'border-rose-300',
+  },
+};
+
+function getDefaultClinicDoctors(ownerName = '', ownerPhone = '') {
+  return [
+    {
+      id: 'doc_owner',
+      name: (ownerName || '').trim() || 'الطبيب المالك',
+      specialty: 'طب أسنان عام وتجميل',
+      sharePercent: 100,
+      phone: (ownerPhone || '').trim(),
+      color: 'teal',
+      isOwner: true,
+    },
+  ];
+}
+
+function normalizeDoctorsList(rawList, ownerName = '', ownerPhone = '') {
+  const fallback = getDefaultClinicDoctors(ownerName, ownerPhone);
+  if (!Array.isArray(rawList) || rawList.length === 0) return fallback;
+  const colorKeys = Object.keys(DOCTOR_COLOR_THEMES);
+  const cleaned = rawList
+    .filter((d) => d && typeof d === 'object' && String(d.name || '').trim())
+    .map((d, idx) => {
+      const share = Number(d.sharePercent);
+      const validShare = Number.isFinite(share) ? Math.min(100, Math.max(0, share)) : 100;
+      const colorKey = DOCTOR_COLOR_THEMES[d.color] ? d.color : colorKeys[idx % colorKeys.length];
+      return {
+        id: String(d.id || `doc_${idx + 1}`),
+        name: String(d.name).trim(),
+        specialty: String(d.specialty || 'طب أسنان').trim(),
+        sharePercent: validShare,
+        phone: String(d.phone || '').trim(),
+        color: colorKey,
+        isOwner: Boolean(d.isOwner || d.id === 'doc_owner' || idx === 0),
+      };
+    });
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function parseClinicTimezoneAndDoctors(rawTimezone, ownerName = '', ownerPhone = '') {
+  const str = String(rawTimezone || 'Asia/Baghdad');
+  const idx = str.indexOf(DOCTORS_STORAGE_MARKER);
+  if (idx === -1) {
+    return {
+      cleanTimezone: str || 'Asia/Baghdad',
+      doctors: getDefaultClinicDoctors(ownerName, ownerPhone),
+    };
+  }
+  const cleanTimezone = str.slice(0, idx).trim() || 'Asia/Baghdad';
+  const jsonPart = str.slice(idx + DOCTORS_STORAGE_MARKER.length);
+  try {
+    const parsed = JSON.parse(jsonPart);
+    return {
+      cleanTimezone,
+      doctors: normalizeDoctorsList(parsed, ownerName, ownerPhone),
+    };
+  } catch (e) {
+    return {
+      cleanTimezone,
+      doctors: getDefaultClinicDoctors(ownerName, ownerPhone),
+    };
+  }
+}
+
+function encodeClinicTimezoneWithDoctors(cleanTimezone, doctorsList, ownerName = '', ownerPhone = '') {
+  const baseTz = String(cleanTimezone || 'Asia/Baghdad').split(DOCTORS_STORAGE_MARKER)[0] || 'Asia/Baghdad';
+  const normalized = normalizeDoctorsList(doctorsList, ownerName, ownerPhone);
+  return `${baseTz}${DOCTORS_STORAGE_MARKER}${JSON.stringify(normalized)}`;
+}
+
+function getEmptyClinicalChart(dept = 'dental', doctorId = 'doc_owner', doctorName = '') {
   return {
     department: dept, // 'dental' | 'beauty'
+    doctorId: doctorId || 'doc_owner',
+    doctorName: doctorName || '',
+    paymentLogs: [], // Array of { id, date, amount, doctorId, doctorName, note }
     deletedAt: '', // ISO timestamp when moved to Soft-Delete Trash Bin ('' = active)
     endoCases: [],
     prosthoCases: [],
@@ -522,6 +652,9 @@ function normalizeClinicalChart(raw) {
 
   return {
     department: inferredDept,
+    doctorId: typeof raw.doctorId === 'string' && raw.doctorId.trim() ? raw.doctorId.trim() : '',
+    doctorName: typeof raw.doctorName === 'string' ? raw.doctorName.trim() : '',
+    paymentLogs: Array.isArray(raw.paymentLogs) ? raw.paymentLogs : [],
     deletedAt: typeof raw.deletedAt === 'string' ? raw.deletedAt : '',
     endoCases: Array.isArray(raw.endoCases) ? raw.endoCases : [],
     prosthoCases: Array.isArray(raw.prosthoCases) ? raw.prosthoCases : [],
@@ -529,6 +662,32 @@ function normalizeClinicalChart(raw) {
     beautyCases: Array.isArray(raw.beautyCases) ? raw.beautyCases : [],
     beautyParagraph: typeof raw.beautyParagraph === 'string' ? raw.beautyParagraph : '',
   };
+}
+
+function resolvePatientDoctor(patient, doctorsList = []) {
+  const fallbackDoc =
+    doctorsList[0] || {
+      id: 'doc_owner',
+      name: 'الطبيب المالك',
+      specialty: 'طب أسنان',
+      sharePercent: 100,
+      phone: '',
+      color: 'teal',
+      isOwner: true,
+    };
+  if (!patient) return fallbackDoc;
+  const cc = normalizeClinicalChart(patient.clinicalChart);
+  if (cc.doctorId) {
+    const byId = doctorsList.find((d) => d.id === cc.doctorId);
+    if (byId) return byId;
+  }
+  if (cc.doctorName) {
+    const byName = doctorsList.find(
+      (d) => d.name.trim().toLowerCase() === cc.doctorName.trim().toLowerCase()
+    );
+    if (byName) return byName;
+  }
+  return fallbackDoc;
 }
 
 function isPatientTrashed(patient) {
@@ -1598,6 +1757,11 @@ const COMMON_TREATMENT_REASONS = [
 
 // Row mappers from PostgreSQL -> React State
 function mapClinicFromDb(row) {
+  const parsedTzAndDocs = parseClinicTimezoneAndDoctors(
+    row.timezone,
+    row.owner_name || '',
+    row.phone || ''
+  );
   return {
     id: row.id,
     ownerUserId: row.owner_user_id,
@@ -1608,7 +1772,8 @@ function mapClinicFromDb(row) {
     city: row.city || 'Baghdad',
     address: row.address || '',
     language: row.preferred_language || 'ar',
-    timezone: row.timezone || 'Asia/Baghdad',
+    timezone: parsedTzAndDocs.cleanTimezone,
+    doctors: parsedTzAndDocs.doctors,
     defaultDuration: Number(row.default_duration) || 30,
     openTime: row.open_time || '09:00',
     closeTime: row.close_time || '20:00',
@@ -1694,6 +1859,35 @@ function createDemoDataset() {
         address: 'المنصور - شارع ١٤ رمضان',
         language: 'ar',
         timezone: 'Asia/Baghdad',
+        doctors: [
+          {
+            id: 'doc_owner',
+            name: 'د. أحمد الربيعي',
+            specialty: 'علاج عصب وتركيبات زركون (المالك)',
+            sharePercent: 100,
+            phone: '07701234567',
+            color: 'teal',
+            isOwner: true,
+          },
+          {
+            id: 'doc_demo_2',
+            name: 'د. سرى الكيلاني',
+            specialty: 'أخصائية تقويم الأسنان',
+            sharePercent: 60,
+            phone: '07801112233',
+            color: 'indigo',
+            isOwner: false,
+          },
+          {
+            id: 'doc_demo_3',
+            name: 'د. مريم العبيدي',
+            specialty: 'تجميل وفيلر وليزر',
+            sharePercent: 70,
+            phone: '07719998877',
+            color: 'purple',
+            isOwner: false,
+          },
+        ],
         defaultDuration: 30,
         openTime: '09:00',
         closeTime: '20:00',
@@ -1781,6 +1975,18 @@ function createDemoDataset() {
         paidAmount: 150000,
         notes: 'تقويم أسنان ثابت - متابعة شهرية',
         clinicalChart: {
+          doctorId: 'doc_demo_2',
+          doctorName: 'د. سرى الكيلاني',
+          paymentLogs: [
+            {
+              id: 'pay_demo_3',
+              date: today,
+              amount: 150000,
+              doctorId: 'doc_demo_2',
+              doctorName: 'د. سرى الكيلاني',
+              note: 'دفعة أولى تقويم',
+            },
+          ],
           endoCases: [],
           prosthoCases: [],
           ortho: {
@@ -2581,6 +2787,7 @@ export default function ClinicFlowIraq() {
     phone: '',
     totalAmount: '',
     paidAmount: '',
+    doctorId: 'doc_owner',
   });
 
   const [followUpModal, setFollowUpModal] = useState(false);
@@ -2594,12 +2801,31 @@ export default function ClinicFlowIraq() {
   const [copiedText, setCopiedText] = useState(false);
   const [savingBusy, setSavingBusy] = useState(false);
 
-  // Filters
+  // Filters & Multi-Doctor Revenue States
   const [patientSearch, setPatientSearch] = useState('');
   const [patientPayFilter, setPatientPayFilter] = useState('all');
+  const [patientDoctorFilter, setPatientDoctorFilter] = useState('all'); // 'all' | doctor.id
   const [aptSearch, setAptSearch] = useState('');
   const [aptStatusFilter, setAptStatusFilter] = useState('all');
   const [aptDeptFilter, setAptDeptFilter] = useState('all'); // 'all' | 'dental' | 'beauty'
+  const [aptDoctorFilter, setAptDoctorFilter] = useState('all'); // 'all' | doctor.id
+
+  // Revenues & Doctors Management States
+  const [revenueSelectedDoctorId, setRevenueSelectedDoctorId] = useState('all'); // 'all' | doctor.id
+  const [revenuePeriod, setRevenuePeriod] = useState('all'); // 'all' | 'month' | 'today' | 'custom_month'
+  const [revenueCustomMonth, setRevenueCustomMonth] = useState(() => getTodayStr().slice(0, 7));
+  const [revenueCaseSearch, setRevenueCaseSearch] = useState('');
+  const [revenuePayFilter, setRevenuePayFilter] = useState('all'); // 'all' | 'remaining' | 'paid'
+  const [showDoctorsModal, setShowDoctorsModal] = useState(false);
+  const [doctorFormDraft, setDoctorFormDraft] = useState({
+    id: '',
+    name: '',
+    specialty: 'طب أسنان عام وعصب',
+    sharePercent: '100',
+    phone: '',
+    color: 'indigo',
+  });
+  const [doctorsSaving, setDoctorsSaving] = useState(false);
   const [aptDateFilter, setAptDateFilter] = useState('');
   const [calendarView, setCalendarView] = useState('daily'); // daily | weekly | list
   const [calendarDate, setCalendarDate] = useState(getTodayStr());
@@ -3133,6 +3359,49 @@ I would like to activate/renew my clinic subscription via SuperQi:
     return map;
   }, [clinicPatients]);
 
+  // Live Multi-Doctor Roster for Current Clinic (auto-discovers any doctor saved on patient records too)
+  const clinicDoctors = useMemo(() => {
+    if (!currentClinic) return [];
+    const baseDocs = normalizeDoctorsList(
+      currentClinic.doctors,
+      currentClinic.ownerName,
+      currentClinic.phone
+    );
+    const knownIds = new Set(baseDocs.map((d) => d.id));
+    const knownNames = new Set(baseDocs.map((d) => d.name.trim().toLowerCase()));
+    const extraDocs = [];
+    const colorKeys = Object.keys(DOCTOR_COLOR_THEMES);
+
+    allClinicPatients.forEach((pt) => {
+      const cc = normalizeClinicalChart(pt.clinicalChart);
+      if (cc.doctorId && !knownIds.has(cc.doctorId) && cc.doctorName) {
+        if (!knownNames.has(cc.doctorName.trim().toLowerCase())) {
+          knownIds.add(cc.doctorId);
+          knownNames.add(cc.doctorName.trim().toLowerCase());
+          extraDocs.push({
+            id: cc.doctorId,
+            name: cc.doctorName.trim(),
+            specialty: cc.department === 'beauty' ? 'تجميل وليزر' : 'طب أسنان',
+            sharePercent: 100,
+            phone: '',
+            color: colorKeys[(baseDocs.length + extraDocs.length) % colorKeys.length],
+            isOwner: false,
+          });
+        }
+      }
+    });
+
+    return [...baseDocs, ...extraDocs];
+  }, [currentClinic, allClinicPatients]);
+
+  const doctorMap = useMemo(() => {
+    const map = {};
+    clinicDoctors.forEach((d) => {
+      map[d.id] = d;
+    });
+    return map;
+  }, [clinicDoctors]);
+
   const logActivity = async (clinicId, textAr, textEn) => {
     const tempEntry = {
       id: 'act_' + Date.now(),
@@ -3385,18 +3654,26 @@ I would like to activate/renew my clinic subscription via SuperQi:
   // =====================================================================
   // PATIENT CRUD + IQD PAYMENTS (CLOUD SYNCED)
   // =====================================================================
-  const openAddPatient = (defaultDept = null) => {
+  const openAddPatient = (defaultDept = null, preselectedDocId = null) => {
     if (subscriptionMeta.isExpired) {
       setActiveTab('billing');
       notify('انتهى الاشتراك الحالي — يرجى التجديد عبر سوبر كي للمتابعة', 'Subscription expired — please renew via SuperQi', 'error');
       return;
     }
     const chosenDept = defaultDept || (activeTab === 'beauty_patients' ? 'beauty' : 'dental');
+    const defaultDocId =
+      preselectedDocId ||
+      (patientDoctorFilter !== 'all' ? patientDoctorFilter : null) ||
+      (revenueSelectedDoctorId !== 'all' ? revenueSelectedDoctorId : null) ||
+      clinicDoctors[0]?.id ||
+      'doc_owner';
+
     setPatientModal({
       mode: 'add',
       aptConflictError: '',
       data: {
         department: chosenDept,
+        doctorId: defaultDocId,
         fullName: '',
         phone: '',
         email: '',
@@ -3416,6 +3693,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
   const openEditPatient = (patient) => {
     const cc = normalizeClinicalChart(patient.clinicalChart);
+    const assignedDoc = resolvePatientDoctor(patient, clinicDoctors);
     const nextExistingApt = clinicAppointments
       .filter((a) => a.patientId === patient.id && a.status !== 'cancelled' && a.status !== 'missed' && a.date >= todayStr)
       .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
@@ -3426,6 +3704,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
       data: {
         ...patient,
         department: cc.department || 'dental',
+        doctorId: assignedDoc.id,
         totalAmount: String(patient.totalAmount || 0),
         paidAmount: String(patient.paidAmount || 0),
         scheduleNow: false,
@@ -3485,9 +3764,25 @@ I would like to activate/renew my clinic subscription via SuperQi:
     try {
       let savedPatientId = d.id || null;
       const chosenDept = d.department === 'beauty' ? 'beauty' : 'dental';
+      const chosenDoc = doctorMap[d.doctorId] || clinicDoctors[0] || { id: 'doc_owner', name: currentClinic.ownerName || 'الطبيب المالك' };
 
       if (patientModal.mode === 'add') {
-        const initialChart = getEmptyClinicalChart(chosenDept);
+        const initialChart = {
+          ...getEmptyClinicalChart(chosenDept, chosenDoc.id, chosenDoc.name),
+          paymentLogs:
+            paidAmount > 0
+              ? [
+                  {
+                    id: 'pay_' + Date.now(),
+                    date: todayStr,
+                    amount: paidAmount,
+                    doctorId: chosenDoc.id,
+                    doctorName: chosenDoc.name,
+                    note: 'دفعة أولى عند التسجيل',
+                  },
+                ]
+              : [],
+        };
         if (supabase && !isDemoMode) {
           const { data: row, error } = await supabase
             .from('patients')
@@ -3541,7 +3836,31 @@ I would like to activate/renew my clinic subscription via SuperQi:
           `Added new patient: ${d.fullName.trim()}`
         );
       } else {
-        const updatedChart = { ...normalizeClinicalChart(d.clinicalChart), department: chosenDept };
+        const prevPatient = allPatientMap[d.id];
+        const prevPaid = Number(prevPatient?.paidAmount) || 0;
+        const prevChart = normalizeClinicalChart(prevPatient?.clinicalChart || d.clinicalChart);
+        const deltaPaid = paidAmount - prevPaid;
+        const nextLogs =
+          deltaPaid !== 0
+            ? [
+                ...(prevChart.paymentLogs || []),
+                {
+                  id: 'pay_' + Date.now(),
+                  date: todayStr,
+                  amount: deltaPaid,
+                  doctorId: chosenDoc.id,
+                  doctorName: chosenDoc.name,
+                  note: deltaPaid > 0 ? 'تحديث دفعة مالية' : 'تعديل رصيد مدفوع',
+                },
+              ]
+            : prevChart.paymentLogs || [];
+        const updatedChart = {
+          ...prevChart,
+          department: chosenDept,
+          doctorId: chosenDoc.id,
+          doctorName: chosenDoc.name,
+          paymentLogs: nextLogs,
+        };
         if (supabase && !isDemoMode) {
           const { data: row, error } = await supabase
             .from('patients')
@@ -3734,30 +4053,51 @@ I would like to activate/renew my clinic subscription via SuperQi:
     const basePaid = parseIQDNumber(financialEditDraft.paidAmount ?? patient.paidAmount);
     const newPaid = basePaid + addVal;
 
+    const assignedDoc =
+      doctorMap[clinicalDraft.doctorId] || resolvePatientDoctor(patient, clinicDoctors);
+    const baseChart = normalizeClinicalChart(clinicalDraft || patient.clinicalChart);
+    const newLogEntry = {
+      id: 'pay_' + Date.now(),
+      date: todayStr,
+      amount: addVal,
+      doctorId: assignedDoc.id,
+      doctorName: assignedDoc.name,
+      note: 'دفعة قسط',
+    };
+    const nextChart = {
+      ...baseChart,
+      doctorId: assignedDoc.id,
+      doctorName: assignedDoc.name,
+      paymentLogs: [...(baseChart.paymentLogs || []), newLogEntry],
+    };
+
+    setClinicalDraft(nextChart);
     setFinancialEditDraft((prev) => ({ ...prev, paidAmount: String(newPaid) }));
     setStore((prev) => ({
       ...prev,
-      patients: prev.patients.map((p) => (p.id === patient.id ? { ...p, paidAmount: newPaid } : p)),
+      patients: prev.patients.map((p) =>
+        p.id === patient.id ? { ...p, paidAmount: newPaid, clinicalChart: nextChart } : p
+      ),
     }));
     setPaymentAddAmount('');
 
     if (supabase && !isDemoMode) {
       const { error } = await supabase
         .from('patients')
-        .update({ paid_amount_iqd: newPaid })
+        .update({ paid_amount_iqd: newPaid, clinical_chart: nextChart })
         .eq('id', patient.id);
       if (error) {
-        notify(`خطأ في حفظ الدفعة: ${error.message}`, `Payment sync error: ${error.message}`, 'error');
+        notify(`خطأ في حفظ الدفعة: ${formatCloudErrorMessage(error, 'ar')}`, `Payment sync error: ${formatCloudErrorMessage(error, 'en')}`, 'error');
         return;
       }
     }
 
     await logActivity(
       currentClinic.id,
-      `استلام دفعة ${formatIQD(addVal, 'ar')} من ${patient.fullName}`,
-      `Recorded payment of ${formatIQD(addVal, 'en')} from ${patient.fullName}`
+      `استلام دفعة ${formatIQD(addVal, 'ar')} من ${patient.fullName} (${assignedDoc.name})`,
+      `Recorded payment of ${formatIQD(addVal, 'en')} from ${patient.fullName} (${assignedDoc.name})`
     );
-    notify('تم تسجيل الدفعة ومزامنتها فوراً', 'Payment recorded & synced');
+    notify('تم تسجيل الدفعة وإضافتها لإيرادات الطبيب فوراً!', 'Payment recorded & added to doctor revenues!');
   };
 
   const handleSavePatientFinancials = async (patient) => {
@@ -3766,11 +4106,37 @@ I would like to activate/renew my clinic subscription via SuperQi:
     const nextPaid = parseIQDNumber(financialEditDraft.paidAmount);
     const nextNotes = (financialEditDraft.notes ?? '').trim();
 
+    const prevPaid = Number(patient.paidAmount) || 0;
+    const deltaPaid = nextPaid - prevPaid;
+    const assignedDoc =
+      doctorMap[clinicalDraft.doctorId] || resolvePatientDoctor(patient, clinicDoctors);
+    const baseChart = normalizeClinicalChart(clinicalDraft || patient.clinicalChart);
+    const nextChart = {
+      ...baseChart,
+      doctorId: assignedDoc.id,
+      doctorName: assignedDoc.name,
+      paymentLogs:
+        deltaPaid !== 0
+          ? [
+              ...(baseChart.paymentLogs || []),
+              {
+                id: 'pay_' + Date.now(),
+                date: todayStr,
+                amount: deltaPaid,
+                doctorId: assignedDoc.id,
+                doctorName: assignedDoc.name,
+                note: deltaPaid > 0 ? 'تعديل/إضافة مبلغ مدفوع' : 'تخفيض رصيد مدفوع',
+              },
+            ]
+          : baseChart.paymentLogs || [],
+    };
+
+    setClinicalDraft(nextChart);
     setStore((prev) => ({
       ...prev,
       patients: prev.patients.map((p) =>
         p.id === patient.id
-          ? { ...p, totalAmount: nextTotal, paidAmount: nextPaid, notes: nextNotes }
+          ? { ...p, totalAmount: nextTotal, paidAmount: nextPaid, notes: nextNotes, clinicalChart: nextChart }
           : p
       ),
     }));
@@ -3784,10 +4150,11 @@ I would like to activate/renew my clinic subscription via SuperQi:
             total_amount_iqd: nextTotal,
             paid_amount_iqd: nextPaid,
             notes: nextNotes,
+            clinical_chart: nextChart,
           })
           .eq('id', patient.id);
         if (error) {
-          notify(`خطأ في تعديل الحساب المالي: ${error.message}`, `Financial update error: ${error.message}`, 'error');
+          notify(`خطأ في تعديل الحساب المالي: ${formatCloudErrorMessage(error, 'ar')}`, `Financial update error: ${formatCloudErrorMessage(error, 'en')}`, 'error');
           return;
         }
       } finally {
@@ -3797,10 +4164,168 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
     await logActivity(
       currentClinic.id,
-      `تعديل الحساب المالي للمريض ${patient.fullName} (الكلي: ${formatIQD(nextTotal, 'ar')} • المدفوع: ${formatIQD(nextPaid, 'ar')})`,
-      `Updated financials for ${patient.fullName} (Total: ${formatIQD(nextTotal, 'en')} • Paid: ${formatIQD(nextPaid, 'en')})`
+      `تعديل الحساب المالي للمريض ${patient.fullName} — ${assignedDoc.name} (الكلي: ${formatIQD(nextTotal, 'ar')} • المدفوع: ${formatIQD(nextPaid, 'ar')})`,
+      `Updated financials for ${patient.fullName} — ${assignedDoc.name} (Total: ${formatIQD(nextTotal, 'en')} • Paid: ${formatIQD(nextPaid, 'en')})`
     );
-    notify('تم تعديل وحفظ المبلغ الكلي والمدفوع بنجاح!', 'Total & Paid amounts updated and synced!');
+    notify('تم تعديل وحفظ المبلغ الكلي والمدفوع وإيرادات الطبيب بنجاح!', 'Total & Paid amounts updated and synced!');
+  };
+
+  // Reassign any patient to another doctor in 1 click (from Revenues Ledger or Patient Clinical Modal)
+  const handleQuickAssignPatientDoctor = async (patient, nextDoctorId) => {
+    if (!currentClinic || !patient) return;
+    const chosenDoc = doctorMap[nextDoctorId] || clinicDoctors[0];
+    if (!chosenDoc) return;
+
+    const baseChart = normalizeClinicalChart(
+      selectedPatientId === patient.id ? clinicalDraft : patient.clinicalChart
+    );
+    const nextChart = {
+      ...baseChart,
+      doctorId: chosenDoc.id,
+      doctorName: chosenDoc.name,
+    };
+
+    if (selectedPatientId === patient.id) {
+      setClinicalDraft(nextChart);
+    }
+    setStore((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) =>
+        p.id === patient.id ? { ...p, clinicalChart: nextChart } : p
+      ),
+    }));
+
+    if (supabase && !isDemoMode) {
+      const { error } = await supabase
+        .from('patients')
+        .update({ clinical_chart: nextChart })
+        .eq('id', patient.id);
+      if (error) {
+        notify(`تعذر تحديث الطبيب المعالج: ${formatCloudErrorMessage(error, 'ar')}`, `Cloud sync error: ${formatCloudErrorMessage(error, 'en')}`, 'error');
+        return;
+      }
+    }
+
+    notify(
+      `تم تحويل المريض (${patient.fullName}) إلى حساب (${chosenDoc.name})`,
+      `Assigned (${patient.fullName}) to (${chosenDoc.name})`
+    );
+  };
+
+  // Persist Clinic Multi-Doctor Roster to Cloud (Zero SQL Needed!)
+  const handlePersistDoctorsRoster = async (nextDoctorsList) => {
+    if (!currentClinic) return;
+    const normalized = normalizeDoctorsList(
+      nextDoctorsList,
+      currentClinic.ownerName,
+      currentClinic.phone
+    );
+    const nextOwnerName = normalized[0]?.name || currentClinic.ownerName;
+
+    setStore((prev) => ({
+      ...prev,
+      clinics: prev.clinics.map((c) =>
+        c.id === currentClinic.id
+          ? { ...c, doctors: normalized, ownerName: nextOwnerName }
+          : c
+      ),
+    }));
+
+    if (supabase && !isDemoMode) {
+      setDoctorsSaving(true);
+      try {
+        const encodedTz = encodeClinicTimezoneWithDoctors(
+          currentClinic.timezone || 'Asia/Baghdad',
+          normalized,
+          nextOwnerName,
+          currentClinic.phone
+        );
+        const { error } = await supabase
+          .from('clinics')
+          .update({
+            timezone: encodedTz,
+            owner_name: nextOwnerName,
+          })
+          .eq('id', currentClinic.id);
+
+        if (error) {
+          notify(
+            `تعذر حفظ قائمة الأطباء سحابياً: ${formatCloudErrorMessage(error, 'ar')}`,
+            `Could not sync doctors list: ${formatCloudErrorMessage(error, 'en')}`,
+            'error'
+          );
+          return;
+        }
+      } finally {
+        setDoctorsSaving(false);
+      }
+    }
+    notify('تم تحديث وحفظ أطباء العيادة ونسبهم سحابياً!', 'Clinic doctors & shares saved & synced!');
+  };
+
+  const handleSaveDoctorForm = async (e) => {
+    if (e) e.preventDefault();
+    if (!currentClinic) return;
+    const cleanName = (doctorFormDraft.name || '').trim();
+    if (!cleanName) {
+      notify('يرجى كتابة اسم الطبيب', 'Please enter the doctor name', 'error');
+      return;
+    }
+    const shareNum = Number(normalizeDigits(doctorFormDraft.sharePercent));
+    const validShare = Number.isFinite(shareNum) ? Math.min(100, Math.max(0, shareNum)) : 100;
+
+    let nextDocs;
+    if (doctorFormDraft.id) {
+      nextDocs = clinicDoctors.map((d) =>
+        d.id === doctorFormDraft.id
+          ? {
+              ...d,
+              name: cleanName,
+              specialty: (doctorFormDraft.specialty || 'طب أسنان').trim(),
+              sharePercent: validShare,
+              phone: normalizeDigits(doctorFormDraft.phone || '').trim(),
+              color: doctorFormDraft.color || d.color || 'teal',
+            }
+          : d
+      );
+    } else {
+      const colorKeys = Object.keys(DOCTOR_COLOR_THEMES);
+      const newDoc = {
+        id: 'doc_' + Date.now(),
+        name: cleanName,
+        specialty: (doctorFormDraft.specialty || 'طب أسنان').trim(),
+        sharePercent: validShare,
+        phone: normalizeDigits(doctorFormDraft.phone || '').trim(),
+        color: doctorFormDraft.color || colorKeys[clinicDoctors.length % colorKeys.length],
+        isOwner: false,
+      };
+      nextDocs = [...clinicDoctors, newDoc];
+    }
+
+    await handlePersistDoctorsRoster(nextDocs);
+    const colorKeys = Object.keys(DOCTOR_COLOR_THEMES);
+    setDoctorFormDraft({
+      id: '',
+      name: '',
+      specialty: 'طب أسنان عام وعصب',
+      sharePercent: '100',
+      phone: '',
+      color: colorKeys[nextDocs.length % colorKeys.length],
+    });
+  };
+
+  const handleRemoveDoctorFromRoster = async (docId) => {
+    if (!currentClinic) return;
+    const target = doctorMap[docId];
+    if (!target || target.isOwner || clinicDoctors.length <= 1) {
+      notify('لا يمكن حذف الطبيب الرئيسي (مالك العيادة) — يمكنك تعديل اسمه فقط', 'Cannot delete the primary clinic owner doctor', 'error');
+      return;
+    }
+    const nextDocs = clinicDoctors.filter((d) => d.id !== docId);
+    if (revenueSelectedDoctorId === docId) setRevenueSelectedDoctorId('all');
+    if (patientDoctorFilter === docId) setPatientDoctorFilter('all');
+    if (aptDoctorFilter === docId) setAptDoctorFilter('all');
+    await handlePersistDoctorsRoster(nextDocs);
   };
 
   // SOFT-DELETE TO TRASH BIN (Recovers 100% of patient chart, IQD & appointments in 1 tap!)
@@ -3962,6 +4487,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
         templateEn: currentClinic.templateEn,
         aiServicesInfo: currentClinic.aiServicesInfo,
         aiWelcomeMsg: currentClinic.aiWelcomeMsg,
+        doctors: clinicDoctors,
       },
       summary: {
         totalPatients: allClinicPatients.length,
@@ -3996,6 +4522,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
       lang === 'ar'
         ? [
             'اسم المريض',
+            'الطبيب المعالج',
             'القسم',
             'رقم الهاتف',
             'المبلغ الكلي (د.ع)',
@@ -4011,6 +4538,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
           ]
         : [
             'Patient Name',
+            'Treating Doctor',
             'Department',
             'Phone',
             'Total IQD',
@@ -4055,8 +4583,10 @@ I would like to activate/renew my clinic subscription via SuperQi:
         ? 'نشط'
         : 'Active';
 
+      const docObj = resolvePatientDoctor(pt, clinicDoctors);
       return [
         pt.fullName || '',
+        docObj.name || '',
         deptLabel,
         pt.phone || '',
         pay.total,
@@ -4090,8 +4620,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
     if (!currentClinic) return;
     const headers =
       lang === 'ar'
-        ? ['التاريخ', 'اليوم', 'الوقت', 'اسم المريض', 'رقم الهاتف', 'القسم', 'الإجراء / السبب', 'المدة (دقيقة)', 'الحالة', 'ملاحظات']
-        : ['Date', 'Day', 'Time', 'Patient Name', 'Phone', 'Department', 'Procedure / Reason', 'Duration (min)', 'Status', 'Notes'];
+        ? ['التاريخ', 'اليوم', 'الوقت', 'اسم المريض', 'الطبيب المعالج', 'رقم الهاتف', 'القسم', 'الإجراء / السبب', 'المدة (دقيقة)', 'الحالة', 'ملاحظات']
+        : ['Date', 'Day', 'Time', 'Patient Name', 'Treating Doctor', 'Phone', 'Department', 'Procedure / Reason', 'Duration (min)', 'Status', 'Notes'];
 
     const sortedApts = allClinicAppointments
       .slice()
@@ -4106,6 +4636,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
         getWeekdayName(apt.date, lang, true),
         formatTime12h(apt.time, lang),
         pt?.fullName || '—',
+        resolvePatientDoctor(pt, clinicDoctors)?.name || '',
         pt?.phone || '',
         isBty ? (lang === 'ar' ? 'تجميل وليزر' : 'Beauty') : lang === 'ar' ? 'طب أسنان' : 'Dental',
         apt.type || '',
@@ -4177,6 +4708,19 @@ I would like to activate/renew my clinic subscription via SuperQi:
 
     setRestoringBusy(true);
     try {
+      if (Array.isArray(backup.clinic?.doctors) && backup.clinic.doctors.length > 0) {
+        const existingDocIds = new Set(clinicDoctors.map((d) => d.id));
+        const existingDocNames = new Set(clinicDoctors.map((d) => d.name.trim().toLowerCase()));
+        const mergedDocs = [...clinicDoctors];
+        backup.clinic.doctors.forEach((bd) => {
+          if (bd?.name && !existingDocIds.has(bd.id) && !existingDocNames.has(String(bd.name).trim().toLowerCase())) {
+            mergedDocs.push(bd);
+          }
+        });
+        if (mergedDocs.length > clinicDoctors.length) {
+          await handlePersistDoctorsRoster(mergedDocs);
+        }
+      }
       const oldIdToLiveId = {};
       let restoredPtsCount = 0;
       let restoredAptsCount = 0;
@@ -4397,7 +4941,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
     setAptPatientSearch(prefilledPt ? prefilledPt.fullName : '');
     setAptPatientDropdownOpen(!prefilledPid && clinicPatients.length > 0);
     setQuickNewPatient(clinicPatients.length === 0);
-    setQuickPatientData({ fullName: '', phone: '', totalAmount: '', paidAmount: '' });
+    setQuickPatientData({ fullName: '', phone: '', totalAmount: '', paidAmount: '', doctorId: aptDoctorFilter !== 'all' ? aptDoctorFilter : (clinicDoctors[0]?.id || 'doc_owner') });
     setAppointmentModal({
       mode: prefill.id ? 'edit' : 'add',
       overlapError: '',
@@ -4647,6 +5191,25 @@ I would like to activate/renew my clinic subscription via SuperQi:
       if (quickNewPatient) {
         const qTotal = parseIQDNumber(quickPatientData.totalAmount);
         const qPaid = parseIQDNumber(quickPatientData.paidAmount);
+        const qDoc =
+          doctorMap[quickPatientData.doctorId] ||
+          clinicDoctors[0] || { id: 'doc_owner', name: currentClinic.ownerName || 'الطبيب المالك' };
+        const qInitialChart = {
+          ...getEmptyClinicalChart('dental', qDoc.id, qDoc.name),
+          paymentLogs:
+            qPaid > 0
+              ? [
+                  {
+                    id: 'pay_' + Date.now(),
+                    date: todayStr,
+                    amount: qPaid,
+                    doctorId: qDoc.id,
+                    doctorName: qDoc.name,
+                    note: 'دفعة عند حجز الموعد',
+                  },
+                ]
+              : [],
+        };
         patientNameForLog = quickPatientData.fullName.trim();
 
         if (supabase && !isDemoMode) {
@@ -4658,6 +5221,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
               phone: normalizeDigits(quickPatientData.phone).trim(),
               total_amount_iqd: qTotal,
               paid_amount_iqd: qPaid,
+              clinical_chart: qInitialChart,
               registration_date: todayStr,
             })
             .select('*')
@@ -4686,6 +5250,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             totalAmount: qTotal,
             paidAmount: qPaid,
             notes: '',
+            clinicalChart: qInitialChart,
           };
           targetPatientId = localP.id;
           setStore((prev) => ({ ...prev, patients: [localP, ...prev.patients] }));
@@ -4947,6 +5512,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
     if (supabase && !isDemoMode) {
       setSavingBusy(true);
       try {
+        const syncedDoctors = clinicDoctors.map((d, idx) =>
+          idx === 0 ? { ...d, name: currentClinic.ownerName || d.name } : d
+        );
+        const encodedTz = encodeClinicTimezoneWithDoctors(
+          currentClinic.timezone || 'Asia/Baghdad',
+          syncedDoctors,
+          currentClinic.ownerName,
+          currentClinic.phone
+        );
         const basePayload = {
           name: currentClinic.name,
           owner_name: currentClinic.ownerName,
@@ -4954,6 +5528,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
           city: currentClinic.city,
           address: currentClinic.address || '',
           preferred_language: lang,
+          timezone: encodedTz,
           default_duration: Number(currentClinic.defaultDuration) || 30,
           open_time: currentClinic.openTime || '09:00',
           close_time: currentClinic.closeTime || '20:00',
@@ -5312,14 +5887,21 @@ I would like to activate/renew my clinic subscription via SuperQi:
       if (activeTab === 'beauty_patients' && pDept !== 'beauty') return false;
       if (activeTab === 'patients' && pDept === 'beauty') return false;
 
+      if (patientDoctorFilter !== 'all') {
+        const assignedDoc = resolvePatientDoctor(p, clinicDoctors);
+        if (assignedDoc.id !== patientDoctorFilter) return false;
+      }
+
       const ptApts = patientScheduleMap[p.id]?.all || [];
       const matchesAptType = ptApts.some((a) => (a.type || '').toLowerCase().includes(q));
+      const docName = resolvePatientDoctor(p, clinicDoctors)?.name || '';
 
       const matchesQuery =
         !q ||
         (p.fullName || '').toLowerCase().includes(q) ||
         normalizeDigits(p.phone).includes(q) ||
         (p.notes || '').toLowerCase().includes(q) ||
+        docName.toLowerCase().includes(q) ||
         matchesAptType;
       if (!matchesQuery) return false;
       if (patientPayFilter === 'all') return true;
@@ -5327,17 +5909,414 @@ I would like to activate/renew my clinic subscription via SuperQi:
       if (patientPayFilter === 'remaining') return code === 'partial' || code === 'unpaid';
       return code === patientPayFilter;
     });
-  }, [clinicPatients, patientSearch, patientPayFilter, activeTab, patientScheduleMap]);
+  }, [clinicPatients, patientSearch, patientPayFilter, patientDoctorFilter, clinicDoctors, activeTab, patientScheduleMap]);
 
   const matchesAptDeptFilter = useCallback(
     (apt) => {
-      if (aptDeptFilter === 'all') return true;
       const pt = patientMap[apt.patientId];
+      if (aptDoctorFilter !== 'all') {
+        const assignedDoc = resolvePatientDoctor(pt, clinicDoctors);
+        if (assignedDoc.id !== aptDoctorFilter) return false;
+      }
+      if (aptDeptFilter === 'all') return true;
       const isBeauty = isBeautyAppointment(pt, apt);
       return aptDeptFilter === 'beauty' ? isBeauty : !isBeauty;
     },
-    [aptDeptFilter, patientMap]
+    [aptDeptFilter, aptDoctorFilter, patientMap, clinicDoctors]
   );
+
+  // =====================================================================
+  // MULTI-DOCTOR REVENUES, WORKING CASES & OWNER ANALYTICS ENGINE
+  // =====================================================================
+  const currentMonthPrefix = useMemo(() => todayStr.slice(0, 7), [todayStr]);
+
+  const getPatientCollectedForPeriod = useCallback(
+    (pt) => {
+      const fullPaid = Math.max(0, Number(pt?.paidAmount) || 0);
+      if (revenuePeriod === 'all') return fullPaid;
+
+      const cc = normalizeClinicalChart(pt?.clinicalChart);
+      const logs = Array.isArray(cc.paymentLogs) ? cc.paymentLogs : [];
+      const targetMonth = revenuePeriod === 'custom_month' ? revenueCustomMonth : currentMonthPrefix;
+
+      if (logs.length > 0) {
+        const sumLogs = logs.reduce((acc, lg) => {
+          const d = String(lg?.date || '');
+          const amt = Number(lg?.amount) || 0;
+          if (revenuePeriod === 'today' && d === todayStr) return acc + amt;
+          if ((revenuePeriod === 'month' || revenuePeriod === 'custom_month') && d.startsWith(targetMonth)) {
+            return acc + amt;
+          }
+          return acc;
+        }, 0);
+        return Math.max(0, sumLogs);
+      }
+
+      // Legacy fallback for patients recorded before paymentLogs existed: match against registrationDate
+      const regDate = String(pt?.registrationDate || '');
+      if (revenuePeriod === 'today') {
+        return regDate === todayStr ? fullPaid : 0;
+      }
+      if (revenuePeriod === 'month' || revenuePeriod === 'custom_month') {
+        return regDate.startsWith(targetMonth) ? fullPaid : 0;
+      }
+      return fullPaid;
+    },
+    [revenuePeriod, revenueCustomMonth, currentMonthPrefix, todayStr]
+  );
+
+  const buildPatientWorkingCasesList = useCallback(
+    (pt) => {
+      const cc = normalizeClinicalChart(pt?.clinicalChart);
+      const items = [];
+      cc.endoCases.forEach((ec) => {
+        const stObj = ENDO_STEPS.find((s) => s.id === ec.step);
+        items.push({
+          kind: 'endo',
+          cls: 'bg-rose-50 text-rose-900 border-rose-200',
+          label:
+            lang === 'ar'
+              ? `🦷 عصب [${formatPalmerShort(ec.tooth)}] • ${stObj?.ar?.split(' (')[0] || ''}`
+              : `🦷 Endo [${formatPalmerShort(ec.tooth)}] • ${stObj?.en || ''}`,
+        });
+      });
+      cc.prosthoCases.forEach((pc) => {
+        const crObj = PROSTHO_CROWN_TYPES.find((c) => c.id === pc.crownType);
+        const kindTxt = pc.restorationKind === 'bridge' ? (lang === 'ar' ? 'جسر' : 'Bridge') : lang === 'ar' ? 'تاج' : 'Crown';
+        items.push({
+          kind: 'prostho',
+          cls: 'bg-indigo-50 text-indigo-900 border-indigo-200',
+          label: `👑 ${kindTxt} [${(pc.abutmentTeeth || []).map(formatPalmerShort).join('+') || '—'}] • ${
+            lang === 'ar' ? crObj?.ar?.split(' (')[0] : crObj?.en
+          }${pc.shade ? ` (${pc.shade})` : ''}`,
+        });
+      });
+      if (cc.ortho?.active) {
+        items.push({
+          kind: 'ortho',
+          cls: 'bg-teal-50 text-teal-900 border-teal-200',
+          label:
+            lang === 'ar'
+              ? `✨ تقويم شهر ${cc.ortho.monthNumber} (U: ${cc.ortho.upperWire} | L: ${cc.ortho.lowerWire})`
+              : `✨ Ortho M${cc.ortho.monthNumber} (U: ${cc.ortho.upperWire} | L: ${cc.ortho.lowerWire})`,
+        });
+      }
+      cc.beautyCases.forEach((bc) => {
+        const btObj = BEAUTY_TREATMENT_TYPES.find((b) => b.id === bc.treatmentType);
+        items.push({
+          kind: 'beauty',
+          cls: 'bg-purple-50 text-purple-900 border-purple-200',
+          label: `💆‍♀️ ${lang === 'ar' ? btObj?.ar?.split(' (')[0] : btObj?.en}${
+            bc.area ? ` • ${bc.area.split(' (')[0]}` : ''
+          }${bc.doseOrSession ? ` (${bc.doseOrSession})` : ''}`,
+        });
+      });
+      if (cc.beautyCases.length === 0 && (cc.beautyParagraph || '').trim()) {
+        items.push({
+          kind: 'beauty',
+          cls: 'bg-purple-50 text-purple-900 border-purple-200',
+          label: `💆‍♀️ ${(cc.beautyParagraph || '').trim().slice(0, 55)}`,
+        });
+      }
+      return items;
+    },
+    [lang]
+  );
+
+  const doctorRevenueAnalytics = useMemo(() => {
+    const perDoctorMap = {};
+    clinicDoctors.forEach((doc) => {
+      perDoctorMap[doc.id] = {
+        doctor: doc,
+        patients: [],
+        patientsCount: 0,
+        endoCount: 0,
+        prosthoCount: 0,
+        orthoCount: 0,
+        beautyCount: 0,
+        totalWorkingCases: 0,
+        upcomingAptsCount: 0,
+        completedAptsCount: 0,
+        totalTreatmentIQD: 0,
+        allTimePaidIQD: 0,
+        periodCollectedIQD: 0,
+        remainingDebtIQD: 0,
+        doctorNetShareIQD: 0,
+        clinicNetShareIQD: 0,
+      };
+    });
+
+    clinicPatients.forEach((pt) => {
+      const assignedDoc = resolvePatientDoctor(pt, clinicDoctors);
+      if (!perDoctorMap[assignedDoc.id]) {
+        perDoctorMap[assignedDoc.id] = {
+          doctor: assignedDoc,
+          patients: [],
+          patientsCount: 0,
+          endoCount: 0,
+          prosthoCount: 0,
+          orthoCount: 0,
+          beautyCount: 0,
+          totalWorkingCases: 0,
+          upcomingAptsCount: 0,
+          completedAptsCount: 0,
+          totalTreatmentIQD: 0,
+          allTimePaidIQD: 0,
+          periodCollectedIQD: 0,
+          remainingDebtIQD: 0,
+          doctorNetShareIQD: 0,
+          clinicNetShareIQD: 0,
+        };
+      }
+
+      const bucket = perDoctorMap[assignedDoc.id];
+      const cc = normalizeClinicalChart(pt.clinicalChart);
+      const pay = getPaymentMeta(pt);
+      const periodPaid = getPatientCollectedForPeriod(pt);
+      const sched = patientScheduleMap[pt.id];
+      const upCount = sched?.upcoming?.length || 0;
+      const compCount = (sched?.all || []).filter((a) => a.status === 'completed').length;
+
+      const eCnt = cc.endoCases.length;
+      const pCnt = cc.prosthoCases.length;
+      const oCnt = cc.ortho?.active ? 1 : 0;
+      const bCnt = cc.beautyCases.length + (cc.beautyCases.length === 0 && (cc.beautyParagraph || '').trim() ? 1 : 0);
+      const ptCasesTotal = eCnt + pCnt + oCnt + bCnt + (eCnt + pCnt + oCnt + bCnt === 0 && (pt.notes || '').trim() ? 1 : 0);
+
+      bucket.patients.push({
+        patient: pt,
+        doctor: assignedDoc,
+        pay,
+        periodPaid,
+        casesList: buildPatientWorkingCasesList(pt),
+        nextApt: sched?.nextApt || null,
+        lastApt: sched?.lastApt || null,
+      });
+
+      bucket.patientsCount += 1;
+      bucket.endoCount += eCnt;
+      bucket.prosthoCount += pCnt;
+      bucket.orthoCount += oCnt;
+      bucket.beautyCount += bCnt;
+      bucket.totalWorkingCases += ptCasesTotal;
+      bucket.upcomingAptsCount += upCount;
+      bucket.completedAptsCount += compCount;
+      bucket.totalTreatmentIQD += pay.total;
+      bucket.allTimePaidIQD += pay.paid;
+      bucket.periodCollectedIQD += periodPaid;
+      bucket.remainingDebtIQD += pay.remaining;
+    });
+
+    const doctorSummaries = Object.values(perDoctorMap).map((b) => {
+      const sharePct = Number.isFinite(Number(b.doctor.sharePercent)) ? Number(b.doctor.sharePercent) : 100;
+      const docShare = Math.round((b.periodCollectedIQD * sharePct) / 100);
+      const clinicShare = Math.max(0, b.periodCollectedIQD - docShare);
+      return {
+        ...b,
+        doctorNetShareIQD: docShare,
+        clinicNetShareIQD: clinicShare,
+      };
+    });
+
+    const activeSummaries =
+      revenueSelectedDoctorId === 'all'
+        ? doctorSummaries
+        : doctorSummaries.filter((s) => s.doctor.id === revenueSelectedDoctorId);
+
+    const totals = activeSummaries.reduce(
+      (acc, s) => {
+        acc.patientsCount += s.patientsCount;
+        acc.endoCount += s.endoCount;
+        acc.prosthoCount += s.prosthoCount;
+        acc.orthoCount += s.orthoCount;
+        acc.beautyCount += s.beautyCount;
+        acc.totalWorkingCases += s.totalWorkingCases;
+        acc.upcomingAptsCount += s.upcomingAptsCount;
+        acc.completedAptsCount += s.completedAptsCount;
+        acc.totalTreatmentIQD += s.totalTreatmentIQD;
+        acc.allTimePaidIQD += s.allTimePaidIQD;
+        acc.periodCollectedIQD += s.periodCollectedIQD;
+        acc.remainingDebtIQD += s.remainingDebtIQD;
+        acc.doctorNetShareIQD += s.doctorNetShareIQD;
+        acc.clinicNetShareIQD += s.clinicNetShareIQD;
+        return acc;
+      },
+      {
+        patientsCount: 0,
+        endoCount: 0,
+        prosthoCount: 0,
+        orthoCount: 0,
+        beautyCount: 0,
+        totalWorkingCases: 0,
+        upcomingAptsCount: 0,
+        completedAptsCount: 0,
+        totalTreatmentIQD: 0,
+        allTimePaidIQD: 0,
+        periodCollectedIQD: 0,
+        remainingDebtIQD: 0,
+        doctorNetShareIQD: 0,
+        clinicNetShareIQD: 0,
+      }
+    );
+
+    const allLedgerRows = activeSummaries.flatMap((s) => s.patients);
+
+    return {
+      doctorSummaries,
+      totals,
+      allLedgerRows,
+    };
+  }, [
+    clinicDoctors,
+    clinicPatients,
+    getPatientCollectedForPeriod,
+    patientScheduleMap,
+    buildPatientWorkingCasesList,
+    revenueSelectedDoctorId,
+  ]);
+
+  // Export Per-Doctor Revenues, Working Cases & Patient Money Ledger to Excel CSV
+  const handleExportDoctorRevenuesCsv = () => {
+    if (!currentClinic) return;
+    const headers =
+      lang === 'ar'
+        ? [
+            'الطبيب المعالج',
+            'تخصص الطبيب',
+            'نسبة الطبيب %',
+            'اسم المريض',
+            'رقم الهاتف',
+            'الحالات العلاجية للطبيب',
+            'المبلغ الكلي للعلاج (د.ع)',
+            'إجمالي المدفوع (د.ع)',
+            'المقبوض بالفترة المحددة (د.ع)',
+            'حصة الطبيب الصافية (د.ع)',
+            'حصة العيادة (د.ع)',
+            'المتبقي بذمة المريض (د.ع)',
+            'الموعد القادم / الأخير',
+          ]
+        : [
+            'Doctor Name',
+            'Specialty',
+            'Doctor Share %',
+            'Patient Name',
+            'Phone',
+            'Working Cases',
+            'Total Treatment IQD',
+            'All-Time Paid IQD',
+            'Period Collected IQD',
+            'Doctor Net Share IQD',
+            'Clinic Share IQD',
+            'Remaining Debt IQD',
+            'Next / Last Appointment',
+          ];
+
+    const rows = doctorRevenueAnalytics.allLedgerRows.map((item) => {
+      const sharePct = Number(item.doctor.sharePercent) || 100;
+      const docNet = Math.round((item.periodPaid * sharePct) / 100);
+      const clinicNet = Math.max(0, item.periodPaid - docNet);
+      const casesTxt =
+        item.casesList.length > 0
+          ? item.casesList.map((c) => c.label).join(' | ')
+          : (item.patient.notes || '').replace(/\s+/g, ' ') || '—';
+      const aptObj = item.nextApt || item.lastApt;
+      const aptTxt = aptObj ? `${aptObj.date} ${aptObj.time} (${aptObj.type})` : '—';
+
+      return [
+        item.doctor.name,
+        item.doctor.specialty || '',
+        `${sharePct}%`,
+        item.patient.fullName || '',
+        item.patient.phone || '',
+        casesTxt,
+        item.pay.total,
+        item.pay.paid,
+        item.periodPaid,
+        docNet,
+        clinicNet,
+        item.pay.remaining,
+        aptTxt,
+      ]
+        .map(csvEscapeCell)
+        .join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.map(csvEscapeCell).join(','), ...rows].join('\r\n');
+    const fileName = `ClinicFlow-Doctor-Revenues-${getSafeClinicFileSlug()}-${todayStr}.csv`;
+    triggerBrowserFileDownload(csvContent, fileName, 'text/csv;charset=utf-8');
+    notify(
+      'تم تنزيل تقرير إيرادات وحالات الأطباء بصيغة Excel (CSV)!',
+      'Exported Doctor Revenues & Cases Excel (CSV)!'
+    );
+  };
+
+  // Send Complete Doctor Revenue & Working Cases Statement to that Doctor via WhatsApp
+  const handleSendDoctorRevenueWhatsApp = (docSummary) => {
+    if (!currentClinic || !docSummary) return;
+    const doc = docSummary.doctor;
+    const sharePct = Number(doc.sharePercent) || 100;
+    const periodLabelAr =
+      revenuePeriod === 'today'
+        ? `اليوم (${todayStr})`
+        : revenuePeriod === 'month'
+        ? `هذا الشهر (${currentMonthPrefix})`
+        : revenuePeriod === 'custom_month'
+        ? `شهر (${revenueCustomMonth})`
+        : 'الإجمالي الكلي';
+    const periodLabelEn =
+      revenuePeriod === 'today'
+        ? `Today (${todayStr})`
+        : revenuePeriod === 'month'
+        ? `This Month (${currentMonthPrefix})`
+        : revenuePeriod === 'custom_month'
+        ? `Month (${revenueCustomMonth})`
+        : 'All-Time Total';
+
+    const topPatientsLines = docSummary.patients
+      .slice(0, 15)
+      .map(
+        (item, i) =>
+          `${i + 1}. ${item.patient.fullName} — المقبوض: ${formatIQD(item.periodPaid, lang)} (المتبقي: ${formatIQD(
+            item.pay.remaining,
+            lang
+          )})`
+      )
+      .join('\n');
+
+    const msg =
+      lang === 'ar'
+        ? `📊 *كشف الإيرادات والحالات العلاجية — ${currentClinic.name}*\n👨‍⚕️ *الطبيب:* ${doc.name} (${doc.specialty})\n🗓️ *الفترة:* ${periodLabelAr}\n\n• عدد المرضى المسجلين: ${docSummary.patientsCount}\n• الحالات العلاجية الشغالة: (${docSummary.totalWorkingCases}) حالة [عصب: ${docSummary.endoCount} | تركيبات: ${docSummary.prosthoCount} | تقويم: ${docSummary.orthoCount} | تجميل/ليزر: ${docSummary.beautyCount}]\n• إجمالي قيمة العلاجات: ${formatIQD(
+            docSummary.totalTreatmentIQD,
+            'ar'
+          )}\n• *المبالغ المقبوضة من المرضى:* ${formatIQD(docSummary.periodCollectedIQD, 'ar')}${
+            sharePct < 100
+              ? `\n• *صافي حصة الطبيب (${sharePct}%):* ${formatIQD(
+                  docSummary.doctorNetShareIQD,
+                  'ar'
+                )}\n• حصة العيادة (${100 - sharePct}%): ${formatIQD(docSummary.clinicNetShareIQD, 'ar')}`
+              : ''
+          }\n• الديون المتبقية عند المرضى: ${formatIQD(docSummary.remainingDebtIQD, 'ar')}${
+            topPatientsLines ? `\n\n📋 *تفاصيل المرضى:*\n${topPatientsLines}` : ''
+          }`
+        : `📊 *Doctor Revenue & Working Cases Statement — ${currentClinic.name}*\n👨‍⚕️ *Doctor:* ${doc.name} (${doc.specialty})\n🗓️ *Period:* ${periodLabelEn}\n\n• Patients: ${docSummary.patientsCount}\n• Working Cases: ${docSummary.totalWorkingCases}\n• Total Treatments: ${formatIQD(
+            docSummary.totalTreatmentIQD,
+            'en'
+          )}\n• *Collected from Patients:* ${formatIQD(docSummary.periodCollectedIQD, 'en')}${
+            sharePct < 100
+              ? `\n• *Doctor Net Share (${sharePct}%):* ${formatIQD(docSummary.doctorNetShareIQD, 'en')}`
+              : ''
+          }\n• Remaining Patient Balances: ${formatIQD(docSummary.remainingDebtIQD, 'en')}${
+            topPatientsLines ? `\n\n📋 *Patients:*\n${topPatientsLines}` : ''
+          }`;
+
+    const cleanPhone = formatIraqiWhatsAppPhone(doc.phone || currentClinic.phone);
+    if (cleanPhone) {
+      window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+    } else {
+      navigator.clipboard?.writeText(msg);
+      notify('تم نسخ كشف إيرادات الطبيب إلى الحافظة!', 'Copied doctor revenue statement!');
+    }
+  };
 
   const filteredAppointments = useMemo(() => {
     const q = normalizeDigits(aptSearch).trim().toLowerCase();
@@ -5743,6 +6722,13 @@ I would like to activate/renew my clinic subscription via SuperQi:
   // =====================================================================
   const navItems = [
     { id: 'dashboard', ar: 'لوحة التحكم', en: 'Dashboard', icon: Activity },
+    {
+      id: 'revenues',
+      ar: 'الإيرادات والأطباء',
+      en: 'Revenues & Doctors',
+      icon: Wallet,
+      badge: clinicDoctors.length > 1 ? clinicDoctors.length : 0,
+    },
     { id: 'patients', ar: 'مرضى الأسنان', en: 'Dental Patients', icon: Users, badge: dentalPatientsCount },
     { id: 'beauty_patients', ar: 'مرضى التجميل والليزر', en: 'Beauty & Laser', icon: Sparkles, badge: beautyPatientsCount },
     { id: 'appointments', ar: 'المواعيد والتقويم', en: 'Appointments', icon: Calendar, badge: stats.todayApts.length },
@@ -6128,9 +7114,13 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   </p>
                 </div>
 
-                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div
+                  onClick={() => setActiveTab('revenues')}
+                  title={t('اضغط لفتح إيرادات وحسابات كل طبيب', 'Click to open Revenues & Per-Doctor Earnings')}
+                  className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 hover:border-teal-400 cursor-pointer transition shadow-sm"
+                >
                   <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                    <span>{t('المبالغ المتبقية (ديون)', 'Remaining Receivables')}</span>
+                    <span>{t('الإيرادات والديون (حسب الطبيب) ↗', 'Revenues & Balances ↗')}</span>
                     <Wallet className="w-4 h-4 text-amber-600" />
                   </div>
                   <p className="text-lg sm:text-xl font-bold text-amber-700 mt-2">
@@ -6284,6 +7274,622 @@ I would like to activate/renew my clinic subscription via SuperQi:
             </div>
           )}
 
+          {/* 1.5 MULTI-DOCTOR REVENUES, WORKING CASES & CLINIC OWNER LEDGER */}
+          {activeTab === 'revenues' && (() => {
+            const { doctorSummaries, totals, allLedgerRows } = doctorRevenueAnalytics;
+            const q = normalizeDigits(revenueCaseSearch).trim().toLowerCase();
+            const filteredLedgerRows = allLedgerRows.filter((item) => {
+              if (revenuePayFilter === 'remaining' && item.pay.remaining <= 0) return false;
+              if (revenuePayFilter === 'paid' && !(item.pay.total > 0 && item.pay.remaining === 0)) return false;
+              if (!q) return true;
+              const casesBlob = item.casesList.map((c) => c.label).join(' ').toLowerCase();
+              return (
+                (item.patient.fullName || '').toLowerCase().includes(q) ||
+                normalizeDigits(item.patient.phone || '').includes(q) ||
+                (item.doctor.name || '').toLowerCase().includes(q) ||
+                (item.patient.notes || '').toLowerCase().includes(q) ||
+                casesBlob.includes(q)
+              );
+            });
+
+            const selectedDocObj =
+              revenueSelectedDoctorId !== 'all' ? doctorMap[revenueSelectedDoctorId] || null : null;
+            const hasAnySplitShare = clinicDoctors.some((d) => Number(d.sharePercent) < 100);
+
+            return (
+              <div className="space-y-6">
+                {/* Executive Header: Manage Clinic Doctors + Period Selector + Excel Export */}
+                <div className="bg-gradient-to-r from-[#0f2942] via-[#153859] to-teal-900 text-white rounded-3xl p-5 sm:p-6 shadow-md space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-400/20 text-teal-200 text-xs font-extrabold">
+                        <Wallet className="w-3.5 h-3.5" />
+                        {t('لوحة إيرادات الأطباء ومالك العيادة', 'Clinic Owner & Multi-Doctor Revenue Center')}
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-extrabold">
+                        {selectedDocObj
+                          ? t(
+                              `حسابات وحالات الطبيب: ${selectedDocObj.name} (${selectedDocObj.specialty})`,
+                              `Doctor Cases & Earnings: ${selectedDocObj.name} (${selectedDocObj.specialty})`
+                            )
+                          : t(
+                              `إيرادات العيادة وحالات كل طبيب (${clinicDoctors.length} أطباء)`,
+                              `All Clinic Doctors Revenues & Working Cases (${clinicDoctors.length} Doctors)`
+                            )}
+                      </h3>
+                      <p className="text-xs text-teal-100 leading-relaxed max-w-3xl">
+                        {t(
+                          'اختر أي طبيب بالأسفل لمعرفة مرضاه، الحالات التي يشتغلها حالياً (عصب، تركيبات، تقويم، تجميل/ليزر)، المبالغ المقبوضة من مرضاه، حصته الصافية، والديون المتبقية.',
+                          'Select any doctor below to inspect their assigned patients, active clinical cases (Endo, Crown, Ortho, Beauty/Laser), money collected, net doctor share, and remaining balances.'
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDoctorFormDraft({
+                            id: '',
+                            name: '',
+                            specialty: 'طب أسنان عام وعصب',
+                            sharePercent: '100',
+                            phone: '',
+                            color: Object.keys(DOCTOR_COLOR_THEMES)[clinicDoctors.length % Object.keys(DOCTOR_COLOR_THEMES).length],
+                          });
+                          setShowDoctorsModal(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#0f2942] text-xs font-extrabold shadow-sm"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>
+                          {t(`+ إضافة / إدارة أطباء العيادة (${clinicDoctors.length})`, `+ Manage Clinic Doctors (${clinicDoctors.length})`)}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleExportDoctorRevenuesCsv}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-extrabold"
+                      >
+                        <Download className="w-4 h-4 text-teal-200" />
+                        <span>{t('تصدير Excel (CSV)', 'Export Excel CSV')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Period Filter Strip (All-Time | This Month | Today | Specific Month) */}
+                  <div className="pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-teal-200 ml-1">
+                        {t('فترة احتساب المقبوضات:', 'Revenue Period:')}
+                      </span>
+                      {[
+                        { id: 'all', ar: 'الإجمالي الكلي', en: 'All-Time Total' },
+                        { id: 'month', ar: `هذا الشهر (${currentMonthPrefix})`, en: `This Month (${currentMonthPrefix})` },
+                        { id: 'today', ar: `اليوم (${todayStr})`, en: `Today (${todayStr})` },
+                        { id: 'custom_month', ar: 'اختيار شهر محدد', en: 'Specific Month' },
+                      ].map((prd) => (
+                        <button
+                          key={prd.id}
+                          type="button"
+                          onClick={() => setRevenuePeriod(prd.id)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                            revenuePeriod === prd.id
+                              ? 'bg-white text-[#0f2942] shadow-sm'
+                              : 'bg-white/10 text-teal-100 hover:bg-white/20'
+                          }`}
+                        >
+                          {lang === 'ar' ? prd.ar : prd.en}
+                        </button>
+                      ))}
+
+                      {revenuePeriod === 'custom_month' && (
+                        <input
+                          type="month"
+                          dir="ltr"
+                          value={revenueCustomMonth}
+                          onChange={(e) => setRevenueCustomMonth(e.target.value || currentMonthPrefix)}
+                          className="px-3 py-1.5 rounded-xl bg-white text-[#0f2942] text-xs font-extrabold border border-teal-300"
+                        />
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAddPatient(
+                          'dental',
+                          selectedDocObj ? selectedDocObj.id : clinicDoctors[0]?.id || 'doc_owner'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold shadow-sm"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        {selectedDocObj
+                          ? t(`+ تسجيل مريض جديد لـ (${selectedDocObj.name})`, `+ Add Patient for (${selectedDocObj.name})`)
+                          : t('+ تسجيل مريض جديد وتحديد طبيبه', '+ Add Patient & Assign Doctor')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1-TAP DOCTOR SELECTOR BAR (ALL DOCTORS | DOCTOR 1 | DOCTOR 2 | DOCTOR 3 ...) */}
+                <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold text-slate-500 px-1">
+                    {t('اختر الطبيب للعرض:', 'Filter by Doctor:')}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setRevenueSelectedDoctorId('all')}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold border transition ${
+                      revenueSelectedDoctorId === 'all'
+                        ? 'bg-[#0f2942] text-white border-[#0f2942] shadow-sm'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>🏥 {t('كل أطباء العيادة', 'All Clinic Doctors')}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px]">
+                      {clinicPatients.length}
+                    </span>
+                  </button>
+
+                  {doctorSummaries.map((ds) => {
+                    const doc = ds.doctor;
+                    const theme = DOCTOR_COLOR_THEMES[doc.color] || DOCTOR_COLOR_THEMES.teal;
+                    const active = revenueSelectedDoctorId === doc.id;
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() =>
+                          setRevenueSelectedDoctorId(active ? 'all' : doc.id)
+                        }
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold border-2 transition ${
+                          active ? `${theme.activePill} shadow-sm` : `${theme.badge} hover:opacity-90`
+                        }`}
+                      >
+                        <span className={`w-2.5 h-2.5 rounded-full ${active ? 'bg-white' : theme.dot}`} />
+                        <span>👨‍⚕️ {doc.name}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            active ? 'bg-white/25 text-white' : 'bg-white text-slate-800 border border-slate-200'
+                          }`}
+                        >
+                          {ds.patientsCount} {t('مريض', 'pts')} • {formatIQD(ds.periodCollectedIQD, lang)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* 4 EXECUTIVE FINANCIAL & CASES KPI CARDS */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border-2 border-emerald-300 shadow-sm">
+                    <span className="text-xs font-bold text-emerald-800 block">
+                      {t('المبالغ المقبوضة (الواصل الفعلي)', 'Collected Cash (Received)')}
+                    </span>
+                    <p className="text-xl sm:text-2xl font-extrabold text-emerald-700 mt-1.5">
+                      {formatIQD(totals.periodCollectedIQD, lang)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {t(
+                        `إجمالي عقود العلاج الكلي: ${formatIQD(totals.totalTreatmentIQD, 'ar')}`,
+                        `Total Contracted Treatments: ${formatIQD(totals.totalTreatmentIQD, 'en')}`
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs font-bold text-teal-800 block">
+                      {selectedDocObj
+                        ? t(`صافي حصة (${selectedDocObj.name}) (${selectedDocObj.sharePercent}%)`, `Doctor Net Share (${selectedDocObj.sharePercent}%)`)
+                        : t('صافي حصص الأطباء من المقبوض', 'Doctors Net Payout Share')}
+                    </span>
+                    <p className="text-xl sm:text-2xl font-extrabold text-[#0f2942] mt-1.5">
+                      {formatIQD(totals.doctorNetShareIQD, lang)}
+                    </p>
+                    <p className="text-[11px] text-teal-700 font-bold mt-1">
+                      {hasAnySplitShare || totals.clinicNetShareIQD > 0
+                        ? t(
+                            `حصة العيادة الصافية: ${formatIQD(totals.clinicNetShareIQD, 'ar')}`,
+                            `Clinic Owner Retained Share: ${formatIQD(totals.clinicNetShareIQD, 'en')}`
+                          )
+                        : t('نسبة الطبيب 100% (يمكن تعديل النسب من إدارة الأطباء)', '100% Doctor Share (Editable in Manage Doctors)')}
+                    </p>
+                  </div>
+
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-amber-200 shadow-sm">
+                    <span className="text-xs font-bold text-amber-800 block">
+                      {t('المبالغ المتبقية عند المرضى (الديون)', 'Remaining Unpaid Patient Balances')}
+                    </span>
+                    <p className="text-xl sm:text-2xl font-extrabold text-amber-700 mt-1.5">
+                      {formatIQD(totals.remainingDebtIQD, lang)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {t('أقساط متبقية قيد التحصيل', 'Pending installments to collect')}
+                    </p>
+                  </div>
+
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <span className="text-xs font-bold text-slate-600 block">
+                      {t('المرضى والحالات الشغالة', 'Patients & Working Cases')}
+                    </span>
+                    <p className="text-xl sm:text-2xl font-extrabold text-[#0f2942] mt-1.5">
+                      {totals.patientsCount} {t('مريض', 'Patients')}{' '}
+                      <span className="text-sm font-bold text-teal-700">
+                        ({totals.totalWorkingCases} {t('حالة', 'Cases')})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-1 font-semibold">
+                      {t(
+                        `عصب: ${totals.endoCount} • تركيبات: ${totals.prosthoCount} • تقويم: ${totals.orthoCount} • تجميل: ${totals.beautyCount}`,
+                        `Endo: ${totals.endoCount} • Crown: ${totals.prosthoCount} • Ortho: ${totals.orthoCount} • Beauty: ${totals.beautyCount}`
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* ========================================================= */}
+                {/* SIDE-BY-SIDE PER-DOCTOR BREAKDOWN CARDS                   */}
+                {/* ========================================================= */}
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-extrabold text-base text-[#0f2942]">
+                      {t('ملخص أداء وإيرادات كل طبيب في العيادة:', 'Each Doctor’s Working Cases, Patients & Money Breakdown:')}
+                    </h4>
+                    {clinicDoctors.length === 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDoctorsModal(true)}
+                        className="text-xs font-extrabold text-teal-700 hover:underline"
+                      >
+                        {t('+ هل يعمل معك أطباء آخرون بالعيادة؟ اضغط لإضافة الطبيب الثاني والثالث', '+ Have multiple doctors in your clinic? Tap to add Doctor 2 & 3')}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {doctorSummaries.map((ds) => {
+                      const doc = ds.doctor;
+                      const theme = DOCTOR_COLOR_THEMES[doc.color] || DOCTOR_COLOR_THEMES.teal;
+                      const isFocused = revenueSelectedDoctorId === doc.id;
+                      const sharePct = Number(doc.sharePercent) || 100;
+
+                      return (
+                        <div
+                          key={doc.id}
+                          className={`bg-white rounded-3xl border-2 p-5 shadow-sm flex flex-col justify-between gap-4 transition ${
+                            isFocused
+                              ? `${theme.cardBorder} ring-2 ring-[#0f2942]/15`
+                              : 'border-slate-200 hover:border-teal-300'
+                          }`}
+                        >
+                          <div className="space-y-3.5">
+                            {/* Doctor Name, Specialty & Share Badge */}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`w-3 h-3 rounded-full shrink-0 ${theme.dot}`} />
+                                  <h5 className="font-extrabold text-base text-[#0f2942] break-words">
+                                    {doc.name}
+                                  </h5>
+                                  {doc.isOwner && (
+                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                                      {t('المالك', 'Owner')}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5">{doc.specialty}</p>
+                              </div>
+
+                              <span className={`text-[11px] font-extrabold px-2.5 py-1 rounded-xl border shrink-0 ${theme.badge}`}>
+                                {t(`نسبة الطبيب ${sharePct}%`, `${sharePct}% Share`)}
+                              </span>
+                            </div>
+
+                            {/* Doctor's Working Cases Breakdown Pills */}
+                            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-bold text-slate-600">
+                                  {t('المرضى والحالات الشغالة:', 'Patients & Active Cases:')}
+                                </span>
+                                <span className="font-extrabold text-[#0f2942]">
+                                  {ds.patientsCount} {t('مريض', 'pts')} • {ds.totalWorkingCases} {t('حالة', 'cases')}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5 text-[11px] font-extrabold">
+                                <span className="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200">
+                                  🦷 {t('عصب:', 'Endo:')} {ds.endoCount}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  👑 {t('تركيبات:', 'Crown:')} {ds.prosthoCount}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200">
+                                  ✨ {t('تقويم:', 'Ortho:')} {ds.orthoCount}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200">
+                                  💆‍♀️ {t('تجميل:', 'Beauty:')} {ds.beautyCount}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
+                                <span>
+                                  {t('مواعيد قادمة:', 'Upcoming Appts:')} <strong className="text-teal-700">{ds.upcomingAptsCount}</strong>
+                                </span>
+                                <span>
+                                  {t('جلسات مكتملة:', 'Completed Visits:')} <strong className="text-emerald-700">{ds.completedAptsCount}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Doctor's Money Breakdown */}
+                            <div className="space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                                <span className="text-slate-500">{t('إجمالي قيمة العلاجات (الكلي):', 'Total Treatments Value:')}</span>
+                                <strong className="text-slate-800">{formatIQD(ds.totalTreatmentIQD, lang)}</strong>
+                              </div>
+                              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                                <span className="font-extrabold text-emerald-900">
+                                  {t('المقبوض من مرضاه:', 'Collected from Patients:')}
+                                </span>
+                                <strong className="text-sm font-extrabold text-emerald-700">
+                                  {formatIQD(ds.periodCollectedIQD, lang)}
+                                </strong>
+                              </div>
+                              {sharePct < 100 && (
+                                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                                  <div className="p-2 rounded-xl bg-teal-50/70 border border-teal-200 text-center">
+                                    <span className="block text-[10px] text-teal-700 font-bold">
+                                      {t(`صافي الطبيب (${sharePct}%)`, `Doctor Net (${sharePct}%)`)}
+                                    </span>
+                                    <strong className="text-xs font-extrabold text-[#0f2942]">
+                                      {formatIQD(ds.doctorNetShareIQD, lang)}
+                                    </strong>
+                                  </div>
+                                  <div className="p-2 rounded-xl bg-slate-100 border border-slate-200 text-center">
+                                    <span className="block text-[10px] text-slate-600 font-bold">
+                                      {t(`حصة العيادة (${100 - sharePct}%)`, `Clinic (${100 - sharePct}%)`)}
+                                    </span>
+                                    <strong className="text-xs font-extrabold text-slate-800">
+                                      {formatIQD(ds.clinicNetShareIQD, lang)}
+                                    </strong>
+                                  </div>
+                                </div>
+                              )}
+                              <div className="flex items-center justify-between pt-1">
+                                <span className="text-amber-800 font-semibold">
+                                  {t('المتبقي بذمة مرضاه:', 'Remaining Unpaid:')}
+                                </span>
+                                <strong className="text-amber-700 font-extrabold">
+                                  {formatIQD(ds.remainingDebtIQD, lang)}
+                                </strong>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Card Footer Actions */}
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-3 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevenueSelectedDoctorId(isFocused ? 'all' : doc.id)
+                              }
+                              className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-extrabold border transition ${
+                                isFocused
+                                  ? 'bg-[#0f2942] text-white border-[#0f2942]'
+                                  : 'bg-slate-100 hover:bg-slate-200 text-[#0f2942] border-slate-200'
+                              }`}
+                            >
+                              {isFocused
+                                ? t('✓ معروض بالجدول أدناه (إظهار الكل)', '✓ Viewing Below (Show All)')
+                                : t('عرض مرضى وحالات الطبيب', 'View Doctor’s Patients')}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => openAddPatient('dental', doc.id)}
+                              className="p-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200"
+                              title={t(`إضافة مريض جديد لـ ${doc.name}`, `Add new patient for ${doc.name}`)}
+                            >
+                              <UserPlus className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSendDoctorRevenueWhatsApp(ds)}
+                              className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200"
+                              title={t('إرسال كشف الإيرادات والحالات للطبيب عبر واتساب', 'Send Revenue & Cases Report via WhatsApp')}
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* ========================================================= */}
+                {/* DETAILED PATIENT-BY-PATIENT WORKING CASES & MONEY LEDGER  */}
+                {/* ========================================================= */}
+                <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5 space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div>
+                      <h4 className="font-extrabold text-base text-[#0f2942]">
+                        {selectedDocObj
+                          ? t(
+                              `سجل مرضى وحالات ومقبوضات (${selectedDocObj.name}) (${filteredLedgerRows.length})`,
+                              `${selectedDocObj.name}’s Patients, Working Cases & Payments (${filteredLedgerRows.length})`
+                            )
+                          : t(
+                              `سجل كافة المرضى والحالات وتوزيعهم على الأطباء (${filteredLedgerRows.length})`,
+                              `Complete Patient Working Cases & Per-Doctor Money Ledger (${filteredLedgerRows.length})`
+                            )}
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        {t(
+                          'يمكنك تغيير الطبيب المسؤول عن أي مريض مباشرة من القائمة المنسدلة بجانب اسمه، أو فتح ملفه لتسجيل دفعة جديدة.',
+                          'Reassign any patient to another doctor directly from the dropdown, or open their file to record a payment.'
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3" />
+                        <input
+                          type="text"
+                          value={revenueCaseSearch}
+                          onChange={(e) => setRevenueCaseSearch(e.target.value)}
+                          placeholder={t('ابحث بمريض، حالة، أو طبيب...', 'Search patient, case, or doctor...')}
+                          className="pr-8 pl-3 py-1.5 rounded-xl border border-slate-300 text-xs min-w-[190px]"
+                        />
+                      </div>
+
+                      <select
+                        value={revenuePayFilter}
+                        onChange={(e) => setRevenuePayFilter(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                      >
+                        <option value="all">{t('كل المرضى', 'All Patients')}</option>
+                        <option value="remaining">{t('عليه أقساط متبقية', 'Has Remaining Balance')}</option>
+                        <option value="paid">{t('مسدد بالكامل', 'Paid in Full')}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {filteredLedgerRows.length === 0 ? (
+                    <div className="text-center py-10 text-xs text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                      {t('لا توجد سجلات مطابقة للفلتر الحالي', 'No patient records match the current filter')}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {filteredLedgerRows.map((item) => {
+                        const pt = item.patient;
+                        const doc = item.doctor;
+                        const theme = DOCTOR_COLOR_THEMES[doc.color] || DOCTOR_COLOR_THEMES.teal;
+                        const sharePct = Number(doc.sharePercent) || 100;
+                        const docNet = Math.round((item.periodPaid * sharePct) / 100);
+
+                        return (
+                          <div
+                            key={pt.id}
+                            className="p-4 rounded-2xl border border-slate-200 hover:border-teal-300 bg-slate-50/50 transition flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+                          >
+                            {/* Left: Patient Info + Doctor Reassign Selector + Working Cases Badges */}
+                            <div className="space-y-2 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPatientId(pt.id)}
+                                  className="font-extrabold text-sm sm:text-base text-[#0f2942] hover:text-teal-700 hover:underline text-right break-words"
+                                >
+                                  {pt.fullName}
+                                </button>
+                                <span className="text-xs font-mono text-slate-500" dir="ltr">
+                                  {pt.phone}
+                                </span>
+
+                                {/* 1-Click Inline Doctor Assignment Dropdown */}
+                                <select
+                                  value={doc.id}
+                                  onChange={(e) => handleQuickAssignPatientDoctor(pt, e.target.value)}
+                                  title={t('تحديد أو تغيير الطبيب المعالج لهذا المريض', 'Assign or switch treating doctor')}
+                                  className={`text-[11px] font-extrabold px-2.5 py-1 rounded-full border cursor-pointer ${theme.badge}`}
+                                >
+                                  {clinicDoctors.map((dOpt) => (
+                                    <option key={dOpt.id} value={dOpt.id}>
+                                      👨‍⚕️ {dOpt.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {/* Working Cases Pills */}
+                              {item.casesList.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {item.casesList.map((cs, cIdx) => (
+                                    <span
+                                      key={cIdx}
+                                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${cs.cls}`}
+                                    >
+                                      {cs.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : pt.notes ? (
+                                <p className="text-xs text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 inline-block">
+                                  📋 {pt.notes}
+                                </p>
+                              ) : (
+                                <p className="text-[11px] text-slate-400">
+                                  {t('لم تسجل تفاصيل حالة سريرية بعد', 'No specialty case logged yet')}
+                                </p>
+                              )}
+
+                              {item.nextApt && (
+                                <p className="text-[11px] text-teal-800 font-bold">
+                                  📅 {t('الموعد القادم:', 'Next Appt:')} {item.nextApt.date} •{' '}
+                                  <span dir="ltr">{formatTime12h(item.nextApt.time, lang)}</span> ({item.nextApt.type})
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Right: Patient Money Summary (Total, Collected, Doctor Share, Remaining) + Quick Open */}
+                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+                              <div className="grid grid-cols-3 gap-2 text-center bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs min-w-[250px]">
+                                <div>
+                                  <span className="block text-[10px] text-slate-500">{t('الكلي', 'Total')}</span>
+                                  <strong className="font-extrabold text-slate-800">
+                                    {formatIQD(item.pay.total, lang)}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] text-emerald-700">
+                                    {revenuePeriod === 'all' ? t('المدفوع', 'Paid') : t('مقبوض الفترة', 'Collected')}
+                                  </span>
+                                  <strong className="font-extrabold text-emerald-700">
+                                    {formatIQD(item.periodPaid, lang)}
+                                  </strong>
+                                  {sharePct < 100 && item.periodPaid > 0 && (
+                                    <span className="block text-[9px] text-teal-700 font-bold">
+                                      ({t('للطبيب:', 'Doc:')} {formatIQD(docNet, lang)})
+                                    </span>
+                                  )}
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] text-amber-700">{t('المتبقي', 'Due')}</span>
+                                  <strong className="font-extrabold text-amber-700">
+                                    {formatIQD(item.pay.remaining, lang)}
+                                  </strong>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPatientId(pt.id);
+                                  setTimeout(() => setPatientDetailTab('payments'), 0);
+                                }}
+                                className="px-3 py-2.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shrink-0 shadow-sm"
+                              >
+                                {t('الملف والدفعات', 'Chart & Pay')}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* 2. PATIENTS & IQD PAYMENTS (SEPARATED DENTAL vs BEAUTY + CLEAR APPOINTMENT TIME & PURPOSE) */}
           {(activeTab === 'patients' || activeTab === 'beauty_patients') && (
             <div className="space-y-4">
@@ -6303,6 +7909,19 @@ I would like to activate/renew my clinic subscription via SuperQi:
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={patientDoctorFilter}
+                    onChange={(e) => setPatientDoctorFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-teal-300 text-xs font-extrabold bg-teal-50/50 text-[#0f2942]"
+                  >
+                    <option value="all">{t('👨‍⚕️ كل أطباء العيادة', '👨‍⚕️ All Doctors')}</option>
+                    {clinicDoctors.map((doc) => (
+                      <option key={doc.id} value={doc.id}>
+                        👨‍⚕️ {doc.name}
+                      </option>
+                    ))}
+                  </select>
+
                   <select
                     value={patientPayFilter}
                     onChange={(e) => setPatientPayFilter(e.target.value)}
@@ -6371,10 +7990,21 @@ I would like to activate/renew my clinic subscription via SuperQi:
                               >
                                 {pt.fullName || pt.phone || t('مريض بدون اسم', 'Unnamed Patient')}
                               </h4>
-                              <p className="text-xs text-slate-600 mt-0.5 flex items-center gap-1.5" dir="ltr">
-                                <Phone className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                                <span className="font-mono">{pt.phone}</span>
-                              </p>
+                              <div className="flex flex-wrap items-center gap-2 mt-1">
+                                <p className="text-xs text-slate-600 flex items-center gap-1" dir="ltr">
+                                  <Phone className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                                  <span className="font-mono">{pt.phone}</span>
+                                </p>
+                                {(() => {
+                                  const ptDoc = resolvePatientDoctor(pt, clinicDoctors);
+                                  const dTheme = DOCTOR_COLOR_THEMES[ptDoc.color] || DOCTOR_COLOR_THEMES.teal;
+                                  return (
+                                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${dTheme.badge}`}>
+                                      👨‍⚕️ {ptDoc.name}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
                             </div>
                             <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 whitespace-nowrap ${pay.cls}`}>
                               {lang === 'ar' ? pay.ar : pay.en}
@@ -6782,6 +8412,22 @@ I would like to activate/renew my clinic subscription via SuperQi:
                       <span>💆‍♀️ {t('مرضى التجميل والليزر (بالبنفسجي)', 'Beauty & Laser (Purple)')}</span>
                     </button>
                   </div>
+
+                  {/* Filter Calendar Schedule by Specific Doctor */}
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={aptDoctorFilter}
+                      onChange={(e) => setAptDoctorFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-teal-300 text-xs font-extrabold bg-teal-50/60 text-[#0f2942]"
+                    >
+                      <option value="all">{t('👨‍⚕️ مواعيد كل الأطباء', '👨‍⚕️ All Doctors Schedules')}</option>
+                      {clinicDoctors.map((doc) => (
+                        <option key={doc.id} value={doc.id}>
+                          👨‍⚕️ {doc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -6866,6 +8512,11 @@ I would like to activate/renew my clinic subscription via SuperQi:
                                     ) : (
                                       <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-200/80 text-emerald-950 border border-emerald-400">
                                         🦷 {t('طب أسنان', 'Dental')}
+                                      </span>
+                                    )}
+                                    {pt && (
+                                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white/90 text-slate-800 border border-slate-300">
+                                        👨‍⚕️ {resolvePatientDoctor(pt, clinicDoctors).name}
                                       </span>
                                     )}
                                     {pt?.phone && (
@@ -8852,9 +10503,27 @@ I would like to activate/renew my clinic subscription via SuperQi:
           {/* 6. CLINIC SETTINGS */}
           {activeTab === 'settings' && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 max-w-3xl space-y-5">
-              <h3 className="font-bold text-lg text-[#0f2942]">
-                {t('إعدادات العيادة وقوالب واتساب', 'Clinic Settings & WhatsApp Templates')}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="font-bold text-lg text-[#0f2942]">
+                    {t('إعدادات العيادة والأطباء وقوالب واتساب', 'Clinic, Doctors & WhatsApp Settings')}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      `عدد الأطباء المسجلين في العيادة حالياً: (${clinicDoctors.length})`,
+                      `Registered doctors in this clinic: (${clinicDoctors.length})`
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDoctorsModal(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm"
+                >
+                  <Users className="w-4 h-4" />
+                  <span>{t('إدارة أطباء العيادة ونسبهم', 'Manage Clinic Doctors & Shares')}</span>
+                </button>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -9299,6 +10968,48 @@ I would like to activate/renew my clinic subscription via SuperQi:
               </button>
             </div>
 
+            {/* Treating Doctor Selector (Assigns Patient, Working Cases & Payments to This Doctor) */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-extrabold text-[#0f2942]">
+                  {t('الطبيب المعالج المسؤول عن المريض والحساب *', 'Assigned Treating Doctor *')}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowDoctorsModal(true)}
+                  className="text-[11px] font-extrabold text-teal-700 hover:underline"
+                >
+                  {t('+ إضافة / تعديل الأطباء', '+ Manage Doctors')}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {clinicDoctors.map((doc) => {
+                  const selected = (patientModal.data.doctorId || clinicDoctors[0]?.id) === doc.id;
+                  const theme = DOCTOR_COLOR_THEMES[doc.color] || DOCTOR_COLOR_THEMES.teal;
+                  return (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() =>
+                        setPatientModal({
+                          ...patientModal,
+                          data: { ...patientModal.data, doctorId: doc.id },
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 transition ${
+                        selected
+                          ? `${theme.activePill} shadow-sm`
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400'
+                      }`}
+                    >
+                      <span className={`w-2 h-2 rounded-full ${selected ? 'bg-white' : theme.dot}`} />
+                      <span>👨‍⚕️ {doc.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -9569,6 +11280,25 @@ I would like to activate/renew my clinic subscription via SuperQi:
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono" dir="ltr">
                     {selectedPatient.phone}
                   </span>
+                  {(() => {
+                    const activeDoc =
+                      doctorMap[clinicalDraft.doctorId] || resolvePatientDoctor(selectedPatient, clinicDoctors);
+                    const dTheme = DOCTOR_COLOR_THEMES[activeDoc?.color] || DOCTOR_COLOR_THEMES.teal;
+                    return (
+                      <select
+                        value={activeDoc?.id || 'doc_owner'}
+                        onChange={(e) => handleQuickAssignPatientDoctor(selectedPatient, e.target.value)}
+                        title={t('الطبيب المعالج المسؤول عن إيرادات وحالات هذا المريض', 'Treating Doctor for this patient')}
+                        className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border cursor-pointer ${dTheme.badge}`}
+                      >
+                        {clinicDoctors.map((dOpt) => (
+                          <option key={dOpt.id} value={dOpt.id}>
+                            👨‍⚕️ {dOpt.name}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {t(
@@ -11049,6 +12779,48 @@ ${snippet}` : snippet,
                           />
                         </div>
 
+                        {/* PAYMENT LOGS HISTORY FOR THIS PATIENT & TREATING DOCTOR */}
+                        {Array.isArray(clinicalDraft.paymentLogs) && clinicalDraft.paymentLogs.length > 0 && (
+                          <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2">
+                            <p className="text-xs font-extrabold text-[#0f2942]">
+                              {t('سجل الدفعات المالية المسجلة وتاريخها:', 'Recorded Payment History & Doctor Attribution:')}
+                            </p>
+                            <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                              {clinicalDraft.paymentLogs
+                                .slice()
+                                .reverse()
+                                .map((lg) => (
+                                  <div
+                                    key={lg.id}
+                                    className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-[11px] text-slate-500" dir="ltr">
+                                        {lg.date}
+                                      </span>
+                                      <span className="font-semibold text-slate-700">
+                                        {lg.note || t('دفعة', 'Payment')}
+                                      </span>
+                                      {lg.doctorName && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
+                                          👨‍⚕️ {lg.doctorName}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <strong
+                                      className={`font-extrabold ${
+                                        Number(lg.amount) >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                      }`}
+                                    >
+                                      {Number(lg.amount) >= 0 ? '+' : '-'}
+                                      {formatIQD(Math.abs(Number(lg.amount) || 0), lang)}
+                                    </strong>
+                                  </div>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+
                         {/* BOX 3: EDITABLE GENERAL CLINICAL / FINANCIAL NOTES */}
                         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
                           <label className="block text-xs font-bold text-slate-700">
@@ -11165,6 +12937,22 @@ ${snippet}` : snippet,
 
             {quickNewPatient ? (
               <div className="p-3.5 rounded-xl bg-teal-50/50 border border-teal-200 space-y-3">
+                <div>
+                  <label className="block text-[11px] font-extrabold text-[#0f2942] mb-1">
+                    {t('الطبيب المعالج للمريض الجديد:', 'Treating Doctor:')}
+                  </label>
+                  <select
+                    value={quickPatientData.doctorId || clinicDoctors[0]?.id || 'doc_owner'}
+                    onChange={(e) => setQuickPatientData({ ...quickPatientData, doctorId: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-teal-300 text-xs font-extrabold bg-white text-[#0f2942]"
+                  >
+                    {clinicDoctors.map((doc) => (
+                      <option key={doc.id} value={doc.id}>
+                        👨‍⚕️ {doc.name} ({doc.specialty})
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="text"
@@ -12300,6 +14088,245 @@ ${snippet}` : snippet,
                   {t('تم الاطلاع ✓', 'Got It ✓')}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MANAGE CLINIC DOCTORS & REVENUE SHARES (UNLIMITED DOCTORS IN ONE CLINIC) */}
+      {showDoctorsModal && (
+        <div className="fixed inset-0 z-[62] bg-slate-900/60 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-4 sm:my-auto max-h-[92vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-[#0f2942] flex items-center gap-2">
+                  <Users className="w-5 h-5 text-teal-600" />
+                  <span>
+                    {t('إدارة أطباء العيادة ونسب الإيرادات', 'Manage Clinic Doctors & Revenue Shares')} ({clinicDoctors.length})
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  {t(
+                    'أضف جميع الأطباء العاملين في العيادة (مثلاً ٣ أطباء أو أكثر). إذا كان الطبيب يأخذ كامل مبلغ مرضاه اجعل نسبته 100%، أو حدد نسبته (مثلاً 60%) ليحسب النظام حصة الطبيب وحصة العيادة تلقائياً.',
+                    'Add every doctor practicing in your clinic. Set Share % to 100% if they keep full patient collections, or a split (e.g. 60%) to auto-calculate Doctor Net vs. Clinic Owner Share.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDoctorsModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+              {/* Current Doctors List */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-extrabold text-slate-700">
+                  {t('الأطباء المسجلون حالياً في العيادة:', 'Current Clinic Doctors:')}
+                </p>
+                {clinicDoctors.map((doc) => {
+                  const theme = DOCTOR_COLOR_THEMES[doc.color] || DOCTOR_COLOR_THEMES.teal;
+                  const docPtCount = clinicPatients.filter(
+                    (p) => resolvePatientDoctor(p, clinicDoctors).id === doc.id
+                  ).length;
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`w-3 h-3 rounded-full shrink-0 ${theme.dot}`} />
+                          <strong className="text-sm font-extrabold text-[#0f2942]">{doc.name}</strong>
+                          {doc.isOwner && (
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              {t('مالك العيادة', 'Clinic Owner')}
+                            </span>
+                          )}
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${theme.badge}`}>
+                            {t(`نسبة الطبيب: ${doc.sharePercent}%`, `Share: ${doc.sharePercent}%`)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          {doc.specialty} • {t('المرضى المرتبطون:', 'Assigned Patients:')} <strong>{docPtCount}</strong>
+                          {doc.phone ? ` • 📞 ${doc.phone}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDoctorFormDraft({
+                              id: doc.id,
+                              name: doc.name,
+                              specialty: doc.specialty || '',
+                              sharePercent: String(doc.sharePercent ?? 100),
+                              phone: doc.phone || '',
+                              color: doc.color || 'teal',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-teal-800 border border-slate-300 text-xs font-bold"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>{t('تعديل', 'Edit')}</span>
+                        </button>
+                        {!doc.isOwner && clinicDoctors.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDoctorFromRoster(doc.id)}
+                            className="p-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200"
+                            title={t('حذف الطبيب من القائمة', 'Remove doctor')}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add / Edit Doctor Form */}
+              <form
+                onSubmit={handleSaveDoctorForm}
+                className="p-4 rounded-2xl bg-teal-50/50 border-2 border-teal-500/30 space-y-3.5"
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="font-extrabold text-xs sm:text-sm text-[#0f2942]">
+                    {doctorFormDraft.id
+                      ? t(`تعديل بيانات الطبيب (${doctorFormDraft.name})`, `Editing Doctor (${doctorFormDraft.name})`)
+                      : t('+ إضافة طبيب جديد إلى العيادة', '+ Add New Doctor to Clinic')}
+                  </h4>
+                  {doctorFormDraft.id && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDoctorFormDraft({
+                          id: '',
+                          name: '',
+                          specialty: 'طب أسنان عام وعصب',
+                          sharePercent: '100',
+                          phone: '',
+                          color: 'indigo',
+                        })
+                      }
+                      className="text-xs font-bold text-rose-600 hover:underline"
+                    >
+                      {t('إلغاء التعديل (+ طبيب جديد)', 'Cancel Edit (+ New)')}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {t('اسم الطبيب *', 'Doctor Name *')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder={t('مثال: د. علي الربيعي', 'e.g. Dr. Ali Al-Rubaye')}
+                      value={doctorFormDraft.name}
+                      onChange={(e) => setDoctorFormDraft({ ...doctorFormDraft, name: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {t('التخصص / القسم في العيادة', 'Specialty / Role')}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={t('مثال: علاج عصب وتركيبات / تقويم / تجميل وليزر', 'e.g. Endo & Prostho / Ortho / Beauty')}
+                      value={doctorFormDraft.specialty}
+                      onChange={(e) => setDoctorFormDraft({ ...doctorFormDraft, specialty: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {t('نسبة الطبيب من مقبوضات مرضاه (%)', 'Doctor Revenue Share (%)')}
+                    </label>
+                    <div className="flex items-center gap-1.5" dir="ltr">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={doctorFormDraft.sharePercent}
+                        onChange={(e) => setDoctorFormDraft({ ...doctorFormDraft, sharePercent: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-teal-400 text-xs font-extrabold bg-white text-[#0f2942]"
+                      />
+                      <span className="text-xs font-extrabold text-slate-700">%</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {t('رقم واتساب الطبيب (لإرسال كشف حسابه)', 'Doctor WhatsApp (Optional)')}
+                    </label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      placeholder="0770..."
+                      value={doctorFormDraft.phone}
+                      onChange={(e) => setDoctorFormDraft({ ...doctorFormDraft, phone: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {t('لون شارة الطبيب', 'Badge Color')}
+                    </label>
+                    <div className="flex items-center gap-1.5 pt-1">
+                      {Object.values(DOCTOR_COLOR_THEMES).map((clr) => (
+                        <button
+                          key={clr.id}
+                          type="button"
+                          onClick={() => setDoctorFormDraft({ ...doctorFormDraft, color: clr.id })}
+                          className={`w-6 h-6 rounded-full ${clr.dot} transition ${
+                            doctorFormDraft.color === clr.id ? 'ring-2 ring-offset-2 ring-[#0f2942] scale-110' : 'opacity-70 hover:opacity-100'
+                          }`}
+                          title={lang === 'ar' ? clr.ar : clr.en}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={doctorsSaving}
+                    className="px-5 py-2.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+                  >
+                    {doctorsSaving
+                      ? t('جاري الحفظ سحابياً...', 'Syncing...')
+                      : doctorFormDraft.id
+                      ? t('حفظ تعديل بيانات الطبيب', 'Update Doctor')
+                      : t('+ حفظ وإضافة الطبيب للعيادة', '+ Add Doctor to Clinic')}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowDoctorsModal(false)}
+                className="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold"
+              >
+                {t('تم وإغلاق', 'Done')}
+              </button>
             </div>
           </div>
         </div>
