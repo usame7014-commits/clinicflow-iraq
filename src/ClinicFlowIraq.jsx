@@ -75,6 +75,590 @@ const supabase = IS_CLOUD_CONFIGURED
 
 const DEMO_STORAGE_KEY = 'clinicflow_iraq_demo_v2';
 
+// =====================================================================
+// LIVE GEMINI AI CONFIGURATION (PATIENT BOT + INTERNAL DOCTOR/OWNER BOT)
+// =====================================================================
+const ENV_GEMINI_API_KEY =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) || '';
+const ENV_AI_PROXY_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_AI_PROXY_URL) || '';
+
+const LOCAL_GEMINI_KEY_STORAGE = 'clinicflow_iraq_gemini_api_key_v1';
+const LOCAL_GEMINI_MODEL_STORAGE = 'clinicflow_iraq_gemini_model_v1';
+const LOCAL_AI_PROXY_STORAGE = 'clinicflow_iraq_ai_proxy_url_v1';
+
+const GEMINI_MODEL_OPTIONS = [
+  {
+    id: 'gemini-2.5-flash',
+    ar: 'Gemini 2.5 Flash (ذكي وسريع — موصى به)',
+    en: 'Gemini 2.5 Flash (Smart & Fast — Recommended)',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    ar: 'Gemini 2.5 Flash-Lite (فائق السرعة وحصة مجانية أعلى)',
+    en: 'Gemini 2.5 Flash-Lite (Ultra-Fast & High Free Quota)',
+  },
+  {
+    id: 'gemini-2.0-flash',
+    ar: 'Gemini 2.0 Flash (متوافق احتياطي)',
+    en: 'Gemini 2.0 Flash (Compatible Fallback)',
+  },
+];
+
+function getStoredAiConfig() {
+  let savedKey = '';
+  let savedModel = 'gemini-2.5-flash';
+  let savedProxy = '';
+  if (typeof window !== 'undefined') {
+    try {
+      savedKey = localStorage.getItem(LOCAL_GEMINI_KEY_STORAGE) || '';
+      savedModel = localStorage.getItem(LOCAL_GEMINI_MODEL_STORAGE) || 'gemini-2.5-flash';
+      savedProxy = localStorage.getItem(LOCAL_AI_PROXY_STORAGE) || '';
+    } catch (e) {
+      // ignore storage access issues
+    }
+  }
+  const effectiveKey = (savedKey || ENV_GEMINI_API_KEY || '').trim();
+  const effectiveProxy = (savedProxy || ENV_AI_PROXY_URL || '').trim();
+  const validModel = GEMINI_MODEL_OPTIONS.some((m) => m.id === savedModel)
+    ? savedModel
+    : 'gemini-2.5-flash';
+  return {
+    apiKey: effectiveKey,
+    savedKeyRaw: savedKey,
+    hasEnvKey: Boolean(ENV_GEMINI_API_KEY),
+    proxyUrl: effectiveProxy,
+    savedProxyRaw: savedProxy,
+    hasEnvProxy: Boolean(ENV_AI_PROXY_URL),
+    model: validModel,
+    isLiveConfigured: Boolean(effectiveKey || effectiveProxy),
+  };
+}
+
+// Gemini Native Tool / Function Declarations for the Internal Doctor & Owner Action Co-Pilot
+const INTERNAL_CLINIC_AI_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: 'book_appointment',
+        description:
+          'Book and save a new appointment on the clinic calendar for an existing patient (or a new patient if phone is provided) on a specific YYYY-MM-DD date and HH:MM 24h time.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            patientName: {
+              type: 'STRING',
+              description: 'Full or partial name of the patient to schedule',
+            },
+            patientPhone: {
+              type: 'STRING',
+              description: 'Optional phone number if creating a brand-new patient while booking',
+            },
+            date: {
+              type: 'STRING',
+              description: 'Target appointment date in YYYY-MM-DD format (compute relative dates like "two days later" from today)',
+            },
+            time: {
+              type: 'STRING',
+              description: '24-hour time in HH:MM format (e.g. 16:00 for 4 PM, 17:30 for 5:30 PM). Omit if user did not specify a time.',
+            },
+            treatmentType: {
+              type: 'STRING',
+              description: 'Procedure or visit reason (e.g. جلسة تقويم أسنان, جلسة ليزر, حشوة عصب, جلسة فيلر, كشف واستشارة)',
+            },
+            durationMinutes: {
+              type: 'NUMBER',
+              description: 'Appointment duration in minutes (default 30)',
+            },
+            notes: {
+              type: 'STRING',
+              description: 'Optional clinical or scheduling notes',
+            },
+          },
+          required: ['patientName', 'date'],
+        },
+      },
+      {
+        name: 'reschedule_appointment',
+        description:
+          'Move or reschedule an existing patient appointment to a new YYYY-MM-DD date and/or HH:MM 24h time.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            patientName: {
+              type: 'STRING',
+              description: 'Full or partial name of the patient whose appointment should be moved',
+            },
+            newDate: {
+              type: 'STRING',
+              description: 'New target date in YYYY-MM-DD format',
+            },
+            newTime: {
+              type: 'STRING',
+              description: 'Optional new 24-hour time in HH:MM format (keeps existing time if omitted)',
+            },
+            newTreatmentType: {
+              type: 'STRING',
+              description: 'Optional updated reason/procedure',
+            },
+          },
+          required: ['patientName', 'newDate'],
+        },
+      },
+      {
+        name: 'add_patient',
+        description:
+          'Create and save a new patient record in the clinic database with optional IQD total/paid amounts, department, treating doctor, and optional first appointment.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            fullName: { type: 'STRING', description: 'Patient full name' },
+            phone: { type: 'STRING', description: 'Patient phone number (e.g. 0770...)' },
+            department: {
+              type: 'STRING',
+              description: 'Either "dental" or "beauty"',
+            },
+            doctorName: {
+              type: 'STRING',
+              description: 'Optional name of the treating doctor in the clinic',
+            },
+            totalAmountIQD: {
+              type: 'NUMBER',
+              description: 'Optional total treatment cost in Iraqi Dinars (e.g. 250000)',
+            },
+            paidAmountIQD: {
+              type: 'NUMBER',
+              description: 'Optional initial paid amount in Iraqi Dinars (e.g. 100000)',
+            },
+            notes: { type: 'STRING', description: 'Optional clinical notes' },
+            appointmentDate: {
+              type: 'STRING',
+              description: 'Optional YYYY-MM-DD date if user also asked to schedule them',
+            },
+            appointmentTime: {
+              type: 'STRING',
+              description: 'Optional HH:MM 24h time if user also asked to schedule them',
+            },
+            appointmentReason: {
+              type: 'STRING',
+              description: 'Optional procedure/reason for the appointment',
+            },
+          },
+          required: ['fullName'],
+        },
+      },
+      {
+        name: 'record_payment',
+        description:
+          'Record a new Iraqi Dinar (IQD) installment payment received from an existing patient and add it to their paid balance and doctor revenue log.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            patientName: { type: 'STRING', description: 'Full or partial name of the patient who paid' },
+            amountIQD: {
+              type: 'NUMBER',
+              description: 'Payment amount in Iraqi Dinars (e.g. 50000 for 50k / 50 الف)',
+            },
+            note: { type: 'STRING', description: 'Optional payment note' },
+          },
+          required: ['patientName', 'amountIQD'],
+        },
+      },
+      {
+        name: 'get_schedule_for_date',
+        description:
+          'List all clinic appointments scheduled on a specific YYYY-MM-DD date (such as today, tomorrow, 2 days later, or any requested calendar date).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            date: { type: 'STRING', description: 'Target date in YYYY-MM-DD format' },
+          },
+          required: ['date'],
+        },
+      },
+      {
+        name: 'find_patient',
+        description:
+          'Find one or more patients by name or phone number and return their full financial balance, treating doctor, working clinical cases, and appointments.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: { type: 'STRING', description: 'Patient name or phone number to search for' },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'list_unpaid_patients',
+        description:
+          'List all patients who have not paid fully (have a remaining unpaid IQD balance > 0), optionally filtered by treating doctor.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            doctorName: { type: 'STRING', description: 'Optional doctor name filter' },
+          },
+        },
+      },
+    ],
+  },
+];
+
+async function callLiveGeminiChat({
+  systemInstruction,
+  historyMessages = [],
+  userText,
+  apiKey = '',
+  modelId = 'gemini-2.5-flash',
+  proxyUrl = '',
+  tools = null,
+}) {
+  const cfg = getStoredAiConfig();
+  const activeKey = (apiKey || cfg.apiKey || '').trim();
+  const activeProxy = (proxyUrl || cfg.proxyUrl || '').trim();
+  const primaryModel = (modelId || cfg.model || 'gemini-2.5-flash').trim();
+
+  if (!activeKey && !activeProxy) {
+    return { ok: false, reason: 'NO_KEY' };
+  }
+
+  // Convert recent chat history into Gemini multi-turn contents (must start with 'user' and alternate cleanly)
+  const trimmedHistory = (historyMessages || [])
+    .filter((m) => m && m.id !== 'welcome' && String(m.text || '').trim())
+    .slice(-10);
+
+  const contents = [];
+  trimmedHistory.forEach((m) => {
+    const role = m.sender === 'user' ? 'user' : 'model';
+    const text = String(m.text || '').trim();
+    if (!text) return;
+    if (contents.length === 0 && role === 'model') return;
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += '\n' + text;
+    } else {
+      contents.push({ role, parts: [{ text }] });
+    }
+  });
+
+  const cleanPrompt = String(userText || '').trim();
+  if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+    contents[contents.length - 1].parts[0].text += '\n' + cleanPrompt;
+  } else {
+    contents.push({ role, parts: [{ text: cleanPrompt }] });
+  }
+
+  const requestBody = {
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents,
+    ...(Array.isArray(tools) && tools.length > 0 ? { tools } : {}),
+    generationConfig: {
+      temperature: 0.25,
+      maxOutputTokens: 850,
+    },
+  };
+
+  const extractPartsFromCandidate = (data) => {
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const functionCalls = parts
+      .filter((p) => p && p.functionCall && p.functionCall.name)
+      .map((p) => ({
+        name: p.functionCall.name,
+        args: p.functionCall.args || {},
+      }));
+    const replyText = parts
+      .map((p) => p?.text || '')
+      .join('')
+      .trim();
+    return { replyText, functionCalls };
+  };
+
+  // 1. Optional Secure Server Proxy (Cloudflare Worker / Supabase Edge Function)
+  if (activeProxy) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 18000);
+      const res = await fetch(activeProxy, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: primaryModel, ...requestBody }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const { replyText, functionCalls } = extractPartsFromCandidate(data);
+        const proxyReply = data?.reply || data?.text || replyText || '';
+        if (functionCalls.length > 0 || proxyReply.trim()) {
+          return {
+            ok: true,
+            text: proxyReply.trim(),
+            functionCalls,
+            source: 'proxy',
+            modelUsed: primaryModel,
+          };
+        }
+      }
+    } catch (e) {
+      // Fall through to direct API key if available, else smart rules
+    }
+  }
+
+  if (!activeKey) {
+    return { ok: false, reason: 'PROXY_FAILED' };
+  }
+
+  // 2. Direct Gemini REST API with automatic secondary Flash-Lite fallback on 404/429/503
+  const modelsToTry =
+    primaryModel === 'gemini-2.5-flash-lite'
+      ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash']
+      : [primaryModel, 'gemini-2.5-flash-lite'];
+
+  let lastErrMsg = '';
+  for (const mName of modelsToTry) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 18000);
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        mName
+      )}:generateContent?key=${encodeURIComponent(activeKey)}`;
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastErrMsg = data?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 400 && /api key not valid|API_KEY_INVALID/i.test(lastErrMsg)) {
+          return { ok: false, reason: 'INVALID_KEY', error: lastErrMsg };
+        }
+        continue;
+      }
+
+      const { replyText, functionCalls } = extractPartsFromCandidate(data);
+      if (functionCalls.length > 0 || replyText) {
+        return {
+          ok: true,
+          text: replyText,
+          functionCalls,
+          source: 'gemini',
+          modelUsed: mName,
+        };
+      }
+    } catch (err) {
+      lastErrMsg = String(err?.message || err || 'Network error');
+    }
+  }
+
+  return { ok: false, reason: 'API_ERROR', error: lastErrMsg };
+}
+
+
+
+// =====================================================================
+// NATURAL BILINGUAL (ARABIC / IRAQI & ENGLISH) COMMAND PARSERS FOR AI CO-PILOT
+// =====================================================================
+function parseNaturalDateFromText(rawText, todayStr) {
+  const norm = normalizeDigits(String(rawText || '')).trim();
+  const lower = norm.toLowerCase();
+
+  // 1. Explicit YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = lower.match(/\b(202\d)[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])\b/);
+  if (isoMatch) {
+    const y = isoMatch[1];
+    const m = String(Number(isoMatch[2])).padStart(2, '0');
+    const d = String(Number(isoMatch[3])).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // 2. Explicit DD/MM/YYYY or DD-MM-YYYY or DD/MM (Iraqi day/month order)
+  const dmMatch = lower.match(/(?:بتاريخ|يوم|في|on|date)?\s*\b(0?[1-9]|[12]\d|3[01])[/-](0?[1-9]|1[0-2])(?:[/-](202\d))?\b/);
+  if (dmMatch) {
+    const curYear = Number(String(todayStr).slice(0, 4)) || 2026;
+    const dNum = Number(dmMatch[1]);
+    const mNum = Number(dmMatch[2]);
+    let yNum = dmMatch[3] ? Number(dmMatch[3]) : curYear;
+    let candidate = `${yNum}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    if (!dmMatch[3] && candidate < addDaysStr(todayStr, -2)) {
+      candidate = `${yNum + 1}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    }
+    return candidate;
+  }
+
+  // 3. Numeric relative days: "بعد 3 أيام", "in 4 days", "5 days later", "after 2 days"
+  const relNumAr = lower.match(/بعد\s+(\d+)\s*(?:يوم|أيام|ايام)/);
+  if (relNumAr) return addDaysStr(todayStr, Math.min(365, Math.max(0, Number(relNumAr[1]))));
+
+  const relNumEn =
+    lower.match(/(?:in|after)\s+(\d+)\s+days?\b/) ||
+    lower.match(/\b(\d+)\s+days?\s+(?:later|from\s+now|ahead)\b/);
+  if (relNumEn) return addDaysStr(todayStr, Math.min(365, Math.max(0, Number(relNumEn[1]))));
+
+  // 4. Word-based relative days (2 days, 3 days, week, 2 weeks, month, tomorrow, today)
+  if (/(بعد\s*يومين|يومين\s*بعد|بعد\s*غد|عقب\s*باجر|two\s+days?\s+later|in\s+two\s+days?|after\s+two\s+days?|day\s+after\s+tomorrow)/.test(lower)) {
+    return addDaysStr(todayStr, 2);
+  }
+  if (/(بعد\s*ثلاث(?:ة)?\s*(?:أيام|ايام)|three\s+days?\s+later|in\s+three\s+days?)/.test(lower)) {
+    return addDaysStr(todayStr, 3);
+  }
+  if (/(بعد\s*(?:أربع|اربع)(?:ة)?\s*(?:أيام|ايام)|four\s+days?\s+later|in\s+four\s+days?)/.test(lower)) {
+    return addDaysStr(todayStr, 4);
+  }
+  if (/(بعد\s*خمس(?:ة)?\s*(?:أيام|ايام)|five\s+days?\s+later|in\s+five\s+days?)/.test(lower)) {
+    return addDaysStr(todayStr, 5);
+  }
+  if (/(بعد\s*(?:أسبوعين|اسبوعين)|two\s+weeks?\s+later|in\s+(?:2|two)\s+weeks?)/.test(lower)) {
+    return addDaysStr(todayStr, 14);
+  }
+  if (/(بعد\s*(?:أسبوع|اسبوع)|الأسبوع\s*القادم|الاسبوع\s*القادم|الاسبوع\s*الجاي|الأسبوع\s*الجاي|next\s+week|in\s+a\s+week|one\s+week\s+later|1\s+week\s+later)/.test(lower)) {
+    return addDaysStr(todayStr, 7);
+  }
+  if (/(بعد\s*شهر|الشهر\s*القادم|الشهر\s*الجاي|next\s+month|in\s+a\s+month|one\s+month\s+later|1\s+month\s+later)/.test(lower)) {
+    return addDaysStr(todayStr, 30);
+  }
+  if (/(غداً|غدا|باجر|بكرة|بكره|tomorrow|next\s+day|one\s+day\s+later|1\s+day\s+later)/.test(lower)) {
+    return addDaysStr(todayStr, 1);
+  }
+  if (/(اليوم|هاليوم|\btoday\b)/.test(lower)) {
+    return todayStr;
+  }
+
+  // 5. Named Weekdays (next upcoming occurrence 1..7 days from today)
+  const weekdayPatterns = [
+    { dow: 0, rx: /(الأحد|الاحد|\bsunday\b)/ },
+    { dow: 1, rx: /(الإثنين|الاثنين|\bmonday\b)/ },
+    { dow: 2, rx: /(الثلاثاء|\btuesday\b)/ },
+    { dow: 3, rx: /(الأربعاء|الاربعاء|\bwednesday\b)/ },
+    { dow: 4, rx: /(الخميس|\bthursday\b)/ },
+    { dow: 5, rx: /(الجمعة|الجمعه|\bfriday\b)/ },
+    { dow: 6, rx: /(السبت|\bsaturday\b)/ },
+  ];
+  for (const wp of weekdayPatterns) {
+    if (wp.rx.test(lower)) {
+      const [ty, tm, td] = todayStr.split('-').map(Number);
+      const curDow = new Date(Date.UTC(ty, tm - 1, td)).getUTCDay();
+      let delta = (wp.dow - curDow + 7) % 7;
+      if (delta === 0) delta = 7;
+      return addDaysStr(todayStr, delta);
+    }
+  }
+
+  return null;
+}
+
+function parseNaturalTimeFromText(rawText) {
+  const norm = normalizeDigits(String(rawText || '')).trim();
+  const lower = norm.toLowerCase();
+
+  // Strip ISO dates and Iraqi phone numbers first so numbers inside dates/phones aren't mistaken for hours
+  const scrubbed = lower
+    .replace(/\b202\d[-/]\d{1,2}[-/]\d{1,2}\b/g, ' ')
+    .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]202\d)?\b/g, ' ')
+    .replace(/\b(?:00964|964|07)\d{8,10}\b/g, ' ');
+
+  const isExplicitAM = /(صباحاً|صباحا|الصبح|صباح|\bam\b|a\.m\.|\d\s*ص\b)/.test(scrubbed);
+  const isExplicitPM = /(مساءً|مساءا|المساء|مساء|العصر|عصراً|عصرا|الظهر|ظهراً|بالليل|ليلاً|ليل|\bpm\b|p\.m\.|\d\s*م\b)/.test(scrubbed);
+
+  const normalizeHour24 = (hRaw) => {
+    let h = Number(hRaw);
+    if (!Number.isFinite(h) || h < 0 || h > 23) return null;
+    if (h >= 13) return h; // already 24h
+    if (isExplicitPM && h < 12) return h + 12;
+    if (isExplicitAM && h === 12) return 0;
+    if (isExplicitAM) return h;
+    // Smart Iraqi clinic hours default: 1..8 -> PM (13:00..20:00), 9..12 -> AM/noon (09:00..12:00)
+    if (h >= 1 && h <= 8) return h + 12;
+    return h;
+  };
+
+  // Pattern A: HH:MM (with optional AM/PM or Arabic ص/م)
+  const colonMatch = scrubbed.match(/(?:الساعة|ساعة|ساعه|at|@)?\s*\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (colonMatch) {
+    const h24 = normalizeHour24(colonMatch[1]);
+    if (h24 !== null) {
+      return `${String(h24).padStart(2, '0')}:${colonMatch[2]}`;
+    }
+  }
+
+  // Pattern B: "الساعة 4 ونص" / "4 ونصف" / "half past 4"
+  const halfAr = scrubbed.match(/(?:الساعة|ساعة|ساعه|at)?\s*\b(1[0-2]|[1-9])\s*(?:ونص|ونصف|و\s*30)\b/);
+  if (halfAr) {
+    const h24 = normalizeHour24(halfAr[1]);
+    if (h24 !== null) return `${String(h24).padStart(2, '0')}:30`;
+  }
+
+  // Pattern C: "الساعة 5" / "at 5 pm" / "5 العصر" / "10 الصبح"
+  const hourMatch =
+    scrubbed.match(/(?:الساعة|ساعة|ساعه|\bat\b)\s*(1[0-2]|0?[1-9]|1[3-9]|2[0-3])(?:\s*(?:الا|إلا))?\b/) ||
+    scrubbed.match(/\b(1[0-2]|0?[1-9])\s*(?:ص|م|صباحاً|صباحا|الصبح|العصر|عصراً|مساءً|مساء|الظهر|بالليل|am|pm|a\.m\.|p\.m\.)\b/);
+  if (hourMatch) {
+    const h24 = normalizeHour24(hourMatch[1]);
+    if (h24 !== null) return `${String(h24).padStart(2, '0')}:00`;
+  }
+
+  return null;
+}
+
+function parseNaturalIQDFromText(rawText) {
+  const norm = normalizeDigits(String(rawText || '')).toLowerCase();
+  if (/ربع\s*مليون/.test(norm)) return 250000;
+  if (/(?:نص|نصف)\s*مليون/.test(norm)) return 500000;
+  if (/ثلاث(?:ة)?\s*(?:أرباع|ارباع)\s*مليون/.test(norm)) return 750000;
+  const milMatch = norm.match(/(\d+(?:\.\d+)?)\s*مليون/);
+  if (milMatch) return Math.round(Number(milMatch[1]) * 1000000);
+  if (/\bمليون\b/.test(norm)) return 1000000;
+
+  // e.g. "75 الف", "75 ألف", "75k", "75 thousand"
+  const kMatch = norm.match(/(\d+(?:\.\d+)?)\s*(?:الف|ألف|آلاف|الاف|k\b|thousand)/i);
+  if (kMatch) return Math.round(Number(kMatch[1]) * 1000);
+
+  // Explicit comma or 4-8 digit IQD number (exclude 077... phone numbers and 2026 dates)
+  const scrubbed = norm
+    .replace(/\b(?:00964|964|07)\d{8,10}\b/g, ' ')
+    .replace(/\b202\d[-/]\d{1,2}[-/]\d{1,2}\b/g, ' ');
+  const bigNum = scrubbed.match(/\b(\d{1,3}(?:,\d{3})+|\d{4,8})\b/);
+  if (bigNum) {
+    return parseIQDNumber(bigNum[1]);
+  }
+
+  // Short thousands after payment keywords: "دفعة 50" -> 50,000 IQD
+  const shortPay = scrubbed.match(/(?:دفعة|دفعه|واصل|الواصل|استلمت|دفع|payment|paid|amount)\s*(?:مبلغ)?\s*(\d{1,3})\b/);
+  if (shortPay) {
+    const v = Number(shortPay[1]);
+    if (v > 0 && v < 1000) return v * 1000;
+  }
+  return 0;
+}
+
+function extractProcedureFromCommand(rawText, lang = 'ar') {
+  const q = String(rawText || '').toLowerCase();
+  const catalog = [
+    { rx: /(تقويم|سلك|ortho|brace|wire|aligner)/i, ar: 'جلسة تقويم أسنان', en: 'Orthodontic Adjustment' },
+    { rx: /(ليزر|laser)/i, ar: 'جلسة ليزر', en: 'Laser Session' },
+    { rx: /(فيلر|فلر|filler)/i, ar: 'جلسة فيلر', en: 'Dermal Filler Session' },
+    { rx: /(بوتوكس|بوتكس|botox)/i, ar: 'جلسة بوتوكس', en: 'Botox Session' },
+    { rx: /(هيدرافيشل|هايدرافيشل|hydra)/i, ar: 'جلسة هيدرافيشل وعناية بالبشرة', en: 'HydraFacial Session' },
+    { rx: /(نضارة|بلازما|ميزو|prp|booster|meso)/i, ar: 'جلسة نضارة / بلازما', en: 'Skin Booster / PRP' },
+    { rx: /(عصب|جذر|حشوة جذر|سحب عصب|endo|root\s*canal)/i, ar: 'علاج عصب (حشوة جذر)', en: 'Root Canal (Endo)' },
+    { rx: /(زركون|تاج|جسر|تغليف|فينير|تركيب|crown|bridge|zircon|veneer|emax)/i, ar: 'تحضير تاج / جسر زركون', en: 'Crown / Bridge Prep' },
+    { rx: /(حشوة|حشو|fill|composite)/i, ar: 'حشوة تجميلية ضوئية', en: 'Composite Filling' },
+    { rx: /(تنظيف|تلميع|تكلس|لثة|clean|scal|polish)/i, ar: 'تنظيف وتلميع الأسنان', en: 'Scaling & Polishing' },
+    { rx: /(قلع|خلع|جراحة|extract|surgery|wisdom)/i, ar: 'قلع سن / جراحة', en: 'Tooth Extraction' },
+    { rx: /(زراعة|زرع|implant)/i, ar: 'زراعة أسنان', en: 'Dental Implant' },
+    { rx: /(تبييض|whiten|bleach)/i, ar: 'تبييض الأسنان', en: 'Teeth Whitening' },
+    { rx: /(كشف|فحص|استشار|معاين|check|consult|exam)/i, ar: 'كشف واستشارة', en: 'Checkup & Consultation' },
+  ];
+  for (const item of catalog) {
+    if (item.rx.test(q)) return lang === 'ar' ? item.ar : item.en;
+  }
+  return '';
+}
+
 // Platform Owner Super-Admin Email(s) & SuperQi Payment Details
 const OWNER_ADMIN_EMAILS = ['placeyorgan@gmail.com'];
 
@@ -2169,6 +2753,8 @@ function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, o
 
   const [messages, setMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
+  const [aiTyping, setAiTyping] = useState(false);
+  const aiConfigSnapshot = useMemo(() => getStoredAiConfig(), []);
 
   const today = getTodayStr();
   const [bookForm, setBookForm] = useState({
@@ -2264,14 +2850,71 @@ function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, o
     return list.length > 0 ? list : ['10:00', '11:00', '16:00', '17:00'];
   }, [clinicInfo]);
 
-  const sendQuestion = (qText) => {
+  const buildPublicPatientSystemPrompt = useCallback(() => {
+    if (!clinicInfo) return '';
+    const cityObj = IRAQI_CITIES.find((c) => c.value === clinicInfo.city);
+    const cityLabelPrompt = portalLang === 'ar' ? cityObj?.ar || clinicInfo.city : cityObj?.en || clinicInfo.city;
+    const addr = clinicInfo.address ? `${cityLabelPrompt} - ${clinicInfo.address}` : cityLabelPrompt;
+    const services = (clinicInfo.aiServicesInfo || DEFAULT_AI_SERVICES_AR).trim();
+    const doctorsRoster = Array.isArray(clinicInfo.doctors) && clinicInfo.doctors.length > 0
+      ? clinicInfo.doctors.map((d) => `${d.name} (${d.specialty || 'طب أسنان'})`).join(' ، ')
+      : clinicInfo.ownerName;
+    const freeSlotsToday = availableTimeSlots.filter((s) => !busySlots.includes(s)).slice(0, 10).join(', ');
+
+    return `أنت موظف الاستقبال الذكي الرسمي لعيادة "${clinicInfo.name}" في العراق.
+معلومات العيادة المعتمدة فقط:
+- اسم العيادة: ${clinicInfo.name}
+- إشراف / أطباء العيادة: ${doctorsRoster}
+- العنوان والموقع: ${addr}
+- أوقات الدوام: من الساعة ${clinicInfo.openTime || '09:00'} إلى الساعة ${clinicInfo.closeTime || '20:00'}
+- رقم هاتف وواتساب العيادة المباشر: ${clinicInfo.phone}
+- تاريخ اليوم بتوقيت بغداد: ${today}
+- بعض الأوقات المتاحة للحجز بتاريخ (${bookForm.date}): ${freeSlotsToday || 'متوفرة في تبويب حجز موعد أونلاين'}
+- قائمة الخدمات والأسعار والملاحظات الخاصة بالعيادة:
+${services}
+
+تعليمات صارمة للرد:
+1. أجب بلطف واحترافية وباختصار مفيد (٢ إلى ٥ أسطر)، وبنفس لغة المريض (إذا سأل بالعربية أو باللهجة العراقية أجب بعربية واضحة وودودة تناسب المراجع العراقي، وإذا سأل بالإنجليزية أجب بالإنجليزية).
+2. اعتمد حصراً على أسعار ومعلومات العيادة المذكورة أعلاه. لا تخترع أسعاراً غير موجودة في القائمة؛ إذا سأل المريض عن علاج غير مذكور سعره، وضح أن السعر الدقيق يحدد بعد فحص الطبيب في العيادة.
+3. لا تقم أبداً بتشخيص طبي نهائي أو وصف أدوية أو مضادات حيوية؛ في حالات الألم الشديد أو الطوارئ طمئن المريض ووجهه لحجز أقرب موعد من تبويب (حجز موعد أونلاين) بالأعلى أو مراسلة واتساب العيادة (${clinicInfo.phone}).
+4. شجع المريض دائماً عند الرغبة بالحجز على الضغط على زر (حجز موعد أونلاين) في أعلى الصفحة لتثبيت موعده فوراً.`;
+  }, [clinicInfo, portalLang, availableTimeSlots, busySlots, today, bookForm.date]);
+
+  const sendQuestion = async (qText) => {
     const clean = (qText ?? chatInput).trim();
-    if (!clean || !clinicInfo) return;
+    if (!clean || !clinicInfo || aiTyping) return;
+    const historySnapshot = messages;
     const userMsg = { id: 'u_' + Date.now(), sender: 'user', text: clean };
-    const aiReply = generateClinicAiReply(clean, clinicInfo, portalLang);
-    const botMsg = { id: 'a_' + (Date.now() + 1), sender: 'ai', text: aiReply };
-    setMessages((prev) => [...prev, userMsg, botMsg]);
+    setMessages((prev) => [...prev, userMsg]);
     setChatInput('');
+
+    const liveCfg = getStoredAiConfig();
+    if (liveCfg.isLiveConfigured) {
+      setAiTyping(true);
+      try {
+        const res = await callLiveGeminiChat({
+          systemInstruction: buildPublicPatientSystemPrompt(),
+          historyMessages: historySnapshot,
+          userText: clean,
+        });
+        if (res.ok && res.text) {
+          setMessages((prev) => [
+            ...prev,
+            { id: 'a_' + Date.now(), sender: 'ai', text: res.text, engine: 'gemini' },
+          ]);
+          return;
+        }
+      } finally {
+        setAiTyping(false);
+      }
+    }
+
+    // Automatic zero-downtime fallback to built-in clinic smart reply rules
+    const fallbackReply = generateClinicAiReply(clean, clinicInfo, portalLang);
+    setMessages((prev) => [
+      ...prev,
+      { id: 'a_' + (Date.now() + 1), sender: 'ai', text: fallbackReply, engine: 'rules' },
+    ]);
   };
 
   const launchClinicDirectWhatsApp = (customText = '') => {
@@ -2418,7 +3061,7 @@ function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, o
                 <div className="flex items-center gap-2">
                   <h1 className="font-bold text-base sm:text-lg">{clinicInfo.name}</h1>
                   <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 font-bold">
-                    ● {pT('رد فوري', 'Online')}
+                    ● {aiConfigSnapshot.isLiveConfigured ? pT('Gemini AI حي', 'Live Gemini AI') : pT('رد ذكي فوري', 'Smart Online')}
                   </span>
                 </div>
                 <p className="text-xs text-teal-200">{clinicInfo.ownerName}</p>
@@ -2490,6 +3133,14 @@ function PublicClinicPatientPortal({ clinicIdParam, demoClinicFallback = null, o
                   </div>
                 </div>
               ))}
+              {aiTyping && (
+                <div className="flex justify-start">
+                  <div className="bg-white text-teal-800 border border-teal-200 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-teal-600" />
+                    <span>{pT('جاري كتابة الرد الذكي...', 'AI is typing...')}</span>
+                  </div>
+                </div>
+              )}
               <div ref={chatEndRef} />
             </div>
 
@@ -2767,6 +3418,19 @@ export default function ClinicFlowIraq() {
   const [restoringBusy, setRestoringBusy] = useState(false);
   const [lastBackupAt, setLastBackupAt] = useState('');
   const backupFileInputRef = useRef(null);
+
+  // Live Gemini AI Config & Internal Clinic Owner/Doctor AI Assistant States
+  const [geminiKeyInput, setGeminiKeyInput] = useState(() => getStoredAiConfig().savedKeyRaw || '');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiModelChoice, setGeminiModelChoice] = useState(() => getStoredAiConfig().model);
+  const [aiProxyInput, setAiProxyInput] = useState(() => getStoredAiConfig().savedProxyRaw || '');
+  const [geminiTestStatus, setGeminiTestStatus] = useState(null); // null | { loading, ok, msg }
+
+  const [showInternalAiOpen, setShowInternalAiOpen] = useState(false);
+  const [internalAiMessages, setInternalAiMessages] = useState([]);
+  const [internalAiInput, setInternalAiInput] = useState('');
+  const [internalAiTyping, setInternalAiTyping] = useState(false);
+  const internalAiEndRef = useRef(null);
 
   // 1-Day & 2-Day Advance Appointment Notification Center States
   const [showDailyBriefingModal, setShowDailyBriefingModal] = useState(false);
@@ -6175,6 +6839,1847 @@ I would like to activate/renew my clinic subscription via SuperQi:
     revenueSelectedDoctorId,
   ]);
 
+  // =====================================================================
+  // LIVE GEMINI + SMART FALLBACK: INTERNAL CLINIC OWNER & DOCTOR AI BOT
+  // =====================================================================
+  const liveAiStatus = useMemo(() => {
+    const cleanLocalKey = (geminiKeyInput || '').trim();
+    const cleanProxy = (aiProxyInput || '').trim();
+    const effectiveKey = cleanLocalKey || ENV_GEMINI_API_KEY;
+    const effectiveProxy = cleanProxy || ENV_AI_PROXY_URL;
+    return {
+      isLive: Boolean(effectiveKey || effectiveProxy),
+      effectiveKey,
+      effectiveProxy,
+      usingEnvKey: !cleanLocalKey && Boolean(ENV_GEMINI_API_KEY),
+      usingEnvProxy: !cleanProxy && Boolean(ENV_AI_PROXY_URL),
+      model: geminiModelChoice || 'gemini-2.5-flash',
+    };
+  }, [geminiKeyInput, aiProxyInput, geminiModelChoice]);
+
+  const handleSaveGeminiConfig = () => {
+    try {
+      const cleanK = (geminiKeyInput || '').trim();
+      const cleanP = (aiProxyInput || '').trim();
+      if (cleanK) localStorage.setItem(LOCAL_GEMINI_KEY_STORAGE, cleanK);
+      else localStorage.removeItem(LOCAL_GEMINI_KEY_STORAGE);
+
+      if (cleanP) localStorage.setItem(LOCAL_AI_PROXY_STORAGE, cleanP);
+      else localStorage.removeItem(LOCAL_AI_PROXY_STORAGE);
+
+      localStorage.setItem(LOCAL_GEMINI_MODEL_STORAGE, geminiModelChoice || 'gemini-2.5-flash');
+    } catch (e) {
+      // ignore storage quota errors
+    }
+    setGeminiTestStatus(null);
+    notify(
+      liveAiStatus.isLive
+        ? 'تم حفظ وتفعيل محرك Gemini AI الحي بنجاح!'
+        : 'تم حفظ الإعدادات — يعمل المساعد حالياً بنظام الرد الذكي المحلي التلقائي',
+      liveAiStatus.isLive
+        ? 'Live Gemini AI settings saved & activated!'
+        : 'Settings saved — running on built-in smart reply rules'
+    );
+  };
+
+  const handleTestLiveGeminiConnection = async () => {
+    handleSaveGeminiConfig();
+    if (!liveAiStatus.isLive) {
+      setGeminiTestStatus({
+        loading: false,
+        ok: false,
+        msg: t(
+          'يرجى لصق مفتاح Gemini API المجاني (من Google AI Studio) أو رابط الخادم Proxy أولاً.',
+          'Please paste your free Google AI Studio Gemini API Key (or Proxy URL) first.'
+        ),
+      });
+      return;
+    }
+
+    setGeminiTestStatus({
+      loading: true,
+      ok: false,
+      msg: t('جاري اختبار الاتصال الحي بمحرك Gemini AI...', 'Testing live Gemini AI connection...'),
+    });
+
+    const testPrompt =
+      lang === 'ar'
+        ? `رد بجملة ترحيبية قصيرة جداً تؤكد أن الاتصال الذكي بعيادة (${currentClinic?.name || 'العيادة'}) يعمل بنجاح.`
+        : `Reply with one short sentence confirming that the live AI connection for (${currentClinic?.name || 'the clinic'}) is active.`;
+
+    const res = await callLiveGeminiChat({
+      systemInstruction: 'You are a helpful bilingual Iraqi dental clinic AI assistant. Keep your reply to 1 short sentence.',
+      historyMessages: [],
+      userText: testPrompt,
+      apiKey: liveAiStatus.effectiveKey,
+      modelId: liveAiStatus.model,
+      proxyUrl: liveAiStatus.effectiveProxy,
+    });
+
+    if (res.ok) {
+      setGeminiTestStatus({
+        loading: false,
+        ok: true,
+        msg: `✓ (${res.modelUsed || liveAiStatus.model}): ${res.text}`,
+      });
+      notify('اتصال Gemini AI الحي يعمل بنجاح!', 'Live Gemini AI connection verified!');
+    } else {
+      setGeminiTestStatus({
+        loading: false,
+        ok: false,
+        msg:
+          res.reason === 'INVALID_KEY'
+            ? t(
+                'مفتاح API غير صالح — تأكد من نسخ المفتاح الكامل من Google AI Studio (يبدأ بـ AIza).',
+                'Invalid API key — make sure you copied the full key starting with AIza from Google AI Studio.'
+              )
+            : t(
+                `تعذر الوصول إلى Gemini حالياً (${res.error || res.reason}) — سيعمل الرد الذكي التلقائي كبديل فوري بدون توقف.`,
+                `Could not reach Gemini (${res.error || res.reason}) — automatic smart fallback remains active.`
+              ),
+      });
+    }
+  };
+
+  // Initialize welcome message in Internal Doctor/Owner AI Action Co-Pilot when clinic loads
+  useEffect(() => {
+    if (!currentClinic?.id) return;
+    setInternalAiMessages((prev) => {
+      if (prev.length > 0) return prev;
+      const welcomeAr = `مرحباً دكتور 👋 أنا المساعد الذكي التفاعلي (v18 Action AI) لـ (${currentClinic.name}).
+أستطيع الآن **تنفيذ الأوامر مباشرة في النظام** بالإضافة للإجابة على أسئلتك:
+• 📅 **حجز ونقل المواعيد بالمحادثة:** "احجز لزهراء بعد يومين الساعة 4:30 تقويم" أو "انقل موعد سرى ليوم الخميس الساعة 5"
+• 💰 **تسجيل الدفعات وإضافة المرضى:** "سجل دفعة 50 الف لزهراء" أو "اضف مريض علي كريم 07701234567"
+• 🔍 **البحث والتقارير الفورية:** "اعطني مواعيد اليوم"، "منو المرضى اللي ما دافعين كامل؟"، أو اكتب اسم أي مريض!`;
+      const welcomeEn = `Hello Doctor 👋 I am the v18 Action AI Co-Pilot for (${currentClinic.name}).
+I can now **execute live database actions** as well as answer your clinic questions:
+• 📅 **Book & Move Appointments:** "Put Zahraa in the calendar two days later at 4:30 PM for Ortho" or "Move Sara to Thursday at 5 PM"
+• 💰 **Record Payments & Add Patients:** "Record payment of 50,000 for Zahraa" or "Add patient Ali Kareem 07701234567"
+• 🔍 **Instant Lookup & Reports:** "Tell me today's patient appointments", "Which patients have not paid fully?", or type any patient's name!`;
+      return [{ id: 'welcome', sender: 'ai', text: lang === 'ar' ? welcomeAr : welcomeEn }];
+    });
+  }, [currentClinic?.id, currentClinic?.name, lang]);
+
+  useEffect(() => {
+    if (showInternalAiOpen) {
+      internalAiEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [internalAiMessages, internalAiTyping, showInternalAiOpen]);
+
+  // Normalize Arabic letters (أ/إ/آ -> ا, ة -> ه, ى -> ي) for forgiving patient name lookup
+  const normalizeArabicForSearch = useCallback((s) => {
+    return normalizeDigits(String(s || ''))
+      .trim()
+      .toLowerCase()
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/\s+/g, ' ');
+  }, []);
+
+  // Ranked Fuzzy Patient Matcher (handles full name, first+second name, distinctive first name, or phone)
+  const findMatchingClinicPatients = useCallback(
+    (rawQueryOrSentence) => {
+      const qNorm = normalizeArabicForSearch(rawQueryOrSentence);
+      const qDigits = qNorm.replace(/\D/g, '');
+      if (!qNorm && !qDigits) return [];
+
+      const stopTokens = new Set([
+        'احجز', 'حجز', 'موعد', 'مواعيد', 'للمريض', 'للمريضه', 'المريض', 'المريضه', 'مريض', 'مريضه',
+        'في', 'على', 'بالتقويم', 'التقويم', 'تقويم', 'جدول', 'اليوم', 'غدا', 'باجر', 'بكره', 'بعد',
+        'يومين', 'ايام', 'اسبوع', 'شهر', 'الساعه', 'ساعه', 'العصر', 'الصبح', 'مساء', 'صباحا', 'مساءا',
+        'انقل', 'نقل', 'اجل', 'تاجيل', 'تغيير', 'سجل', 'اضف', 'اضافه', 'جديد', 'دفعه', 'واصل', 'استلمت',
+        'مبلغ', 'الف', 'دينار', 'حشوه', 'عصب', 'جذر', 'تنظيف', 'ليزر', 'فيلر', 'بوتوكس', 'زركون', 'تاج',
+        'قلع', 'كشف', 'فحص', 'استشاره', 'تجميل', 'بشره', 'اعطني', 'عطني', 'منو', 'شنو', 'كم', 'شكد',
+        'put', 'book', 'schedule', 'add', 'move', 'reschedule', 'transfer', 'patient', 'appointment',
+        'appointments', 'calendar', 'two', 'days', 'day', 'later', 'tomorrow', 'today', 'next', 'week',
+        'month', 'for', 'ortho', 'laser', 'beauty', 'filler', 'botox', 'endo', 'crown', 'cleaning',
+        'record', 'payment', 'paid', 'total', 'iqd', 'find', 'search', 'show', 'tell', 'list',
+      ]);
+
+      const queryTokens = qNorm
+        .replace(/[^\u0600-\u06FFa-z0-9\s]/gi, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !stopTokens.has(w) && !/^\d+$/.test(w));
+
+      const scored = [];
+      clinicPatients.forEach((pt) => {
+        const pNameNorm = normalizeArabicForSearch(pt.fullName);
+        const pDigits = normalizeDigits(pt.phone || '').replace(/\D/g, '');
+        if (!pNameNorm && !pDigits) return;
+
+        let score = 0;
+        if (qDigits.length >= 7 && pDigits && (pDigits.includes(qDigits) || qDigits.includes(pDigits))) {
+          score = 98;
+        } else if (pNameNorm === qNorm) {
+          score = 100;
+        } else if (pNameNorm.length >= 3 && qNorm.includes(pNameNorm)) {
+          score = 90 + Math.min(9, Math.floor(pNameNorm.length / 3));
+        } else if (qNorm.length >= 3 && pNameNorm.includes(qNorm)) {
+          score = 84;
+        } else {
+          const ptParts = pNameNorm.split(/\s+/).filter((w) => w.length >= 2);
+          const matchedParts = ptParts.filter((part) =>
+            queryTokens.some((qt) => part === qt || (qt.length >= 3 && part.startsWith(qt)) || (part.length >= 3 && qt.startsWith(part)))
+          );
+          if (ptParts.length >= 2 && matchedParts.length >= 2) {
+            score = 88;
+          } else if (matchedParts.length === 1 && ptParts[0] === matchedParts[0] && matchedParts[0].length >= 3) {
+            score = 74;
+          } else if (matchedParts.length === 1 && matchedParts[0].length >= 4) {
+            score = 66;
+          }
+        }
+
+        if (score > 0) {
+          scored.push({ patient: pt, score });
+        }
+      });
+
+      scored.sort((a, b) => b.score - a.score);
+      return scored;
+    },
+    [clinicPatients, normalizeArabicForSearch]
+  );
+
+  // Check if a date/time is free on the clinic calendar & find the closest open 30-min slot
+  const checkCalendarSlotAndSuggest = useCallback(
+    (targetDate, requestedTime = '', durationMins = 30, ignoreAptId = null) => {
+      const dur = Number(durationMins) || Number(currentClinic?.defaultDuration) || 30;
+      const openM = timeToMinutes(currentClinic?.openTime || '09:00');
+      const closeM = timeToMinutes(currentClinic?.closeTime || '20:30');
+
+      const dayActiveApts = clinicAppointments.filter(
+        (a) =>
+          a.date === targetDate &&
+          a.id !== ignoreAptId &&
+          a.status !== 'cancelled' &&
+          a.status !== 'missed'
+      );
+
+      const isMinuteSlotFree = (startM) => {
+        const endM = startM + dur;
+        return !dayActiveApts.some((a) => {
+          const aStart = timeToMinutes(a.time);
+          const aEnd = aStart + (Number(a.duration) || 30);
+          return startM < aEnd && endM > aStart;
+        });
+      };
+
+      const minutesToHHMM = (mTotal) => {
+        const hh = String(Math.floor(mTotal / 60)).padStart(2, '0');
+        const mm = String(mTotal % 60).padStart(2, '0');
+        return `${hh}:${mm}`;
+      };
+
+      const preferredStart = requestedTime
+        ? timeToMinutes(requestedTime)
+        : Math.max(openM, Math.min(closeM - dur, timeToMinutes('16:00')));
+
+      if (requestedTime) {
+        const reqEnd = preferredStart + dur;
+        const conflictApt = dayActiveApts.find((a) => {
+          const aStart = timeToMinutes(a.time);
+          const aEnd = aStart + (Number(a.duration) || 30);
+          return preferredStart < aEnd && reqEnd > aStart;
+        });
+        if (!conflictApt) {
+          return { isFree: true, slot: requestedTime.slice(0, 5), conflictApt: null, suggestedSlot: requestedTime.slice(0, 5) };
+        }
+
+        // Find closest open 30-min slot on that same day
+        let bestCandidateM = null;
+        let bestDist = Infinity;
+        for (let m = openM; m + dur <= Math.max(closeM, 21 * 60); m += 30) {
+          if (isMinuteSlotFree(m)) {
+            const dist = Math.abs(m - preferredStart);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestCandidateM = m;
+            }
+          }
+        }
+        return {
+          isFree: false,
+          slot: requestedTime.slice(0, 5),
+          conflictApt,
+          suggestedSlot: bestCandidateM !== null ? minutesToHHMM(bestCandidateM) : null,
+        };
+      }
+
+      // No specific time requested -> pick earliest free slot starting from preferredStart (16:00), else from openM
+      for (let m = preferredStart; m + dur <= Math.max(closeM, 21 * 60); m += 30) {
+        if (isMinuteSlotFree(m)) {
+          const chosen = minutesToHHMM(m);
+          return { isFree: true, slot: chosen, conflictApt: null, suggestedSlot: chosen };
+        }
+      }
+      for (let m = openM; m < preferredStart; m += 30) {
+        if (isMinuteSlotFree(m)) {
+          const chosen = minutesToHHMM(m);
+          return { isFree: true, slot: chosen, conflictApt: null, suggestedSlot: chosen };
+        }
+      }
+      return { isFree: false, slot: '16:00', conflictApt: dayActiveApts[0] || null, suggestedSlot: null };
+    },
+    [clinicAppointments, currentClinic?.defaultDuration, currentClinic?.openTime, currentClinic?.closeTime]
+  );
+
+  // Execute interactive 1-tap action chip clicked inside an AI chat message bubble
+  const handleExecuteAiChatChip = (chip) => {
+    if (!chip) return;
+    if (chip.kind === 'open_calendar_day') {
+      setCalendarDate(chip.date || todayStr);
+      setCalendarView('daily');
+      setActiveTab('appointments');
+      setShowInternalAiOpen(false);
+      return;
+    }
+    if (chip.kind === 'open_patient_chart') {
+      if (chip.patientId && patientMap[chip.patientId]) {
+        setSelectedPatientId(chip.patientId);
+        if (chip.detailTab) {
+          setTimeout(() => setPatientDetailTab(chip.detailTab), 0);
+        }
+      }
+      return;
+    }
+    if (chip.kind === 'open_whatsapp_apt') {
+      const pt = patientMap[chip.patientId];
+      const apt = clinicAppointments.find((a) => a.id === chip.appointmentId) || chip.appointmentFallback || null;
+      if (pt) openWhatsAppReminder(pt, apt, 'appointment');
+      return;
+    }
+    if (chip.kind === 'open_whatsapp_pay') {
+      const pt = patientMap[chip.patientId];
+      if (pt) openWhatsAppReminder(pt, null, 'payment');
+      return;
+    }
+    if (chip.kind === 'open_add_patient_prefill') {
+      setShowInternalAiOpen(false);
+      setPatientModal({
+        mode: 'add',
+        aptConflictError: '',
+        data: {
+          department: chip.department || 'dental',
+          doctorId: clinicDoctors[0]?.id || 'doc_owner',
+          fullName: chip.fullName || '',
+          phone: chip.phone || '',
+          email: '',
+          dob: '',
+          gender: '',
+          totalAmount: '',
+          paidAmount: '',
+          notes: '',
+          scheduleNow: Boolean(chip.date),
+          aptDate: chip.date || tomorrowDateStr,
+          aptTime: chip.time || '16:00',
+          aptDuration: currentClinic?.defaultDuration || 30,
+          aptReason: chip.reason || 'كشف واستشارة',
+        },
+      });
+      return;
+    }
+    if (chip.kind === 'open_tab') {
+      setActiveTab(chip.tabId || 'dashboard');
+      setShowInternalAiOpen(false);
+      return;
+    }
+    if (chip.kind === 'run_ai_prompt' && chip.prompt) {
+      handleSendInternalAiQuestion(chip.prompt);
+    }
+  };
+
+  // =====================================================================
+  // LIVE DATABASE ACTION EXECUTOR FOR AI CO-PILOT (SUPABASE + REACT STORE)
+  // =====================================================================
+  const executeInternalAiToolCall = useCallback(
+    async (toolName, args = {}, rLang = lang) => {
+      if (!currentClinic) return { text: '', actions: [] };
+      const isAr = rLang === 'ar';
+
+      // -----------------------------------------------------------------
+      // ACTION 1: BOOK APPOINTMENT ON CALENDAR
+      // -----------------------------------------------------------------
+      if (toolName === 'book_appointment') {
+        const rawPtName = String(args.patientName || '').trim();
+        const rawPhone = normalizeDigits(String(args.patientPhone || '')).trim();
+        const targetDate =
+          parseNaturalDateFromText(args.date || '', todayStr) ||
+          (/^\d{4}-\d{2}-\d{2}$/.test(String(args.date || '')) ? String(args.date) : tomorrowDateStr);
+        const requestedTime =
+          (/^\d{2}:\d{2}$/.test(String(args.time || '').trim())
+            ? String(args.time).trim()
+            : parseNaturalTimeFromText(args.time || '')) || '';
+        const dur = Number(args.durationMinutes) || Number(currentClinic.defaultDuration) || 30;
+
+        let targetPatient = null;
+        const matches = findMatchingClinicPatients(rawPtName || rawPhone);
+
+        if (matches.length > 1 && matches[0].score < 95 && matches[0].score - matches[1].score <= 8) {
+          // Ambiguous first name -> let doctor tap the exact patient
+          const timePartAr = requestedTime ? ` الساعة ${formatTime12h(requestedTime, 'ar')}` : '';
+          const timePartEn = requestedTime ? ` at ${formatTime12h(requestedTime, 'en')}` : '';
+          const reasonTxt = String(args.treatmentType || '').trim() || (isAr ? 'مراجعة وعلاج' : 'Checkup');
+          return {
+            text: isAr
+              ? `وجدت أكثر من مريض مطابق للاسم (${rawPtName}). اختر المريض المطلوب لتثبيت موعده يوم ${targetDate}${timePartAr}:`
+              : `Found multiple patients matching (${rawPtName}). Tap the exact patient to confirm booking on ${targetDate}${timePartEn}:`,
+            actions: matches.slice(0, 4).map((m) => ({
+              kind: 'run_ai_prompt',
+              label: `📅 ${m.patient.fullName} (${m.patient.phone})`,
+              prompt: isAr
+                ? `احجز للمريض ${m.patient.fullName} بتاريخ ${targetDate} الساعة ${requestedTime || '16:00'} ${reasonTxt}`
+                : `Book appointment for ${m.patient.fullName} on ${targetDate} at ${requestedTime || '16:00'} for ${reasonTxt}`,
+            })),
+          };
+        }
+
+        if (matches.length > 0) {
+          targetPatient = matches[0].patient;
+        } else if (rawPtName && rawPhone) {
+          // Auto-create new patient if both name and phone were given!
+          const chosenDoc = clinicDoctors[0] || { id: 'doc_owner', name: currentClinic.ownerName || 'الطبيب المالك' };
+          const isBeautyProc = /(ليزر|فيلر|فلر|بوتوكس|هيدرا|بلازما|نضارة|تجميل|laser|filler|botox|hydra|beauty)/i.test(
+            String(args.treatmentType || '')
+          );
+          const initChart = getEmptyClinicalChart(isBeautyProc ? 'beauty' : 'dental', chosenDoc.id, chosenDoc.name);
+
+          if (supabase && !isDemoMode) {
+            const { data: pRow, error: pErr } = await supabase
+              .from('patients')
+              .insert({
+                clinic_id: currentClinic.id,
+                full_name: rawPtName,
+                phone: rawPhone,
+                total_amount_iqd: 0,
+                paid_amount_iqd: 0,
+                notes: '',
+                clinical_chart: initChart,
+                registration_date: todayStr,
+              })
+              .select('*')
+              .single();
+            if (pErr) {
+              return {
+                text: isAr
+                  ? `⚠️ تعذر إنشاء ملف المريض سحابياً: ${formatCloudErrorMessage(pErr, 'ar')}`
+                  : `⚠️ Cloud error creating patient: ${formatCloudErrorMessage(pErr, 'en')}`,
+                actions: [],
+              };
+            }
+            targetPatient = mapPatientFromDb(pRow);
+          } else {
+            targetPatient = {
+              id: 'p_' + Date.now(),
+              clinicId: currentClinic.id,
+              fullName: rawPtName,
+              phone: rawPhone,
+              email: '',
+              dob: '',
+              gender: '',
+              registrationDate: todayStr,
+              totalAmount: 0,
+              paidAmount: 0,
+              notes: '',
+              clinicalChart: initChart,
+            };
+          }
+          setStore((prev) => ({
+            ...prev,
+            patients: [targetPatient, ...prev.patients.filter((x) => x.id !== targetPatient.id)],
+          }));
+        } else {
+          const reasonGuess =
+            String(args.treatmentType || '').trim() ||
+            extractProcedureFromCommand(rawPtName, rLang) ||
+            (isAr ? 'كشف واستشارة' : 'Checkup & Consultation');
+          return {
+            text: isAr
+              ? `لم أجد مريضاً مسجلاً باسم (${rawPtName || '—'}) في العيادة حالياً.
+يمكنك الضغط على الزر أدناه لإضافته كمريض جديد مع تثبيت موعده يوم (${targetDate}) مباشرة، أو اكتب الأمر مع رقم هاتفه (مثال: "احجز لـ ${rawPtName || 'علي'} 07701234567 يوم ${targetDate}").`
+              : `Could not find a registered patient named (${rawPtName || '—'}).
+Tap below to add them as a new patient with their ${targetDate} appointment pre-filled, or include their phone number in chat.`,
+            actions: [
+              {
+                kind: 'open_add_patient_prefill',
+                label: isAr ? `+ تسجيل (${rawPtName || 'مريض جديد'}) وحجز الموعد` : `+ Add (${rawPtName || 'New Patient'}) & Book`,
+                fullName: rawPtName,
+                date: targetDate,
+                time: requestedTime || '16:00',
+                reason: reasonGuess,
+              },
+            ],
+          };
+        }
+
+        // Determine treatment reason (from args, or inferred from patient's active specialty chart!)
+        const ptChart = normalizeClinicalChart(targetPatient.clinicalChart);
+        let finalReason = String(args.treatmentType || '').trim();
+        if (!finalReason) {
+          if (ptChart.department === 'beauty') finalReason = isAr ? 'جلسة تجميل / ليزر' : 'Beauty / Laser Session';
+          else if (ptChart.ortho?.active) finalReason = isAr ? 'جلسة تقويم أسنان' : 'Orthodontic Adjustment';
+          else if (ptChart.endoCases.length > 0) finalReason = isAr ? 'جلسة علاج عصب' : 'Root Canal Session';
+          else if (ptChart.prosthoCases.length > 0) finalReason = isAr ? 'جلسة تركيبات / زركون' : 'Crown / Bridge Session';
+          else finalReason = isAr ? 'كشف ومراجعة' : 'Dental Checkup';
+        }
+
+        // Check slot availability & conflicts
+        const slotCheck = checkCalendarSlotAndSuggest(targetDate, requestedTime, dur, null);
+        if (!slotCheck.isFree) {
+          const conflictPtName = patientMap[slotCheck.conflictApt?.patientId]?.fullName || (isAr ? 'مريض آخر' : 'another patient');
+          const conflictTimeFmt = formatTime12h(slotCheck.conflictApt?.time || slotCheck.slot, rLang);
+          const chipActions = [];
+          if (slotCheck.suggestedSlot) {
+            chipActions.push({
+              kind: 'run_ai_prompt',
+              label: isAr
+                ? `⚡ حجز الساعة ${formatTime12h(slotCheck.suggestedSlot, 'ar')} تلقائياً`
+                : `⚡ Book ${formatTime12h(slotCheck.suggestedSlot, 'en')} Instead`,
+              prompt: isAr
+                ? `احجز للمريض ${targetPatient.fullName} بتاريخ ${targetDate} الساعة ${slotCheck.suggestedSlot} ${finalReason}`
+                : `Book appointment for ${targetPatient.fullName} on ${targetDate} at ${slotCheck.suggestedSlot} for ${finalReason}`,
+            });
+          }
+          chipActions.push({
+            kind: 'open_calendar_day',
+            label: isAr ? `📅 عرض جدول ${targetDate}` : `📅 View ${targetDate} Schedule`,
+            date: targetDate,
+          });
+
+          return {
+            text: isAr
+              ? `⚠️ تعارض في الوقت! يوم ${formatReadableDayDate(targetDate, 'ar', todayStr)} الساعة ${formatTime12h(
+                  slotCheck.slot,
+                  'ar'
+                )} محجوز مسبقاً للمريض (${conflictPtName} — ${conflictTimeFmt}).${
+                  slotCheck.suggestedSlot
+                    ? `
+💡 أقرب وقت متاح في نفس اليوم هو **${formatTime12h(slotCheck.suggestedSlot, 'ar')}** — اضغط الزر بالأسفل لتثبيته فوراً:`
+                    : ''
+                }`
+              : `⚠️ Time conflict! ${targetDate} at ${formatTime12h(
+                  slotCheck.slot,
+                  'en'
+                )} is already booked for (${conflictPtName} at ${conflictTimeFmt}).${
+                  slotCheck.suggestedSlot
+                    ? `
+💡 Nearest available slot on that day is **${formatTime12h(slotCheck.suggestedSlot, 'en')}** — tap below to book it:`
+                    : ''
+                }`,
+            actions: chipActions,
+          };
+        }
+
+        const chosenTime = slotCheck.slot;
+        let savedApt = null;
+
+        if (supabase && !isDemoMode) {
+          const { data: aRow, error: aErr } = await supabase
+            .from('appointments')
+            .insert({
+              clinic_id: currentClinic.id,
+              patient_id: targetPatient.id,
+              appointment_date: targetDate,
+              appointment_time: chosenTime,
+              duration_minutes: dur,
+              appointment_type: finalReason,
+              status: 'scheduled',
+              notes: String(args.notes || '').trim(),
+            })
+            .select('*')
+            .single();
+
+          if (aErr) {
+            return {
+              text: isAr
+                ? `⚠️ حدث خطأ أثناء حفظ الموعد سحابياً: ${formatCloudErrorMessage(aErr, 'ar')}`
+                : `⚠️ Cloud error saving appointment: ${formatCloudErrorMessage(aErr, 'en')}`,
+              actions: [],
+            };
+          }
+          savedApt = mapAptFromDb(aRow);
+        } else {
+          savedApt = {
+            id: 'apt_' + Date.now(),
+            clinicId: currentClinic.id,
+            patientId: targetPatient.id,
+            date: targetDate,
+            time: chosenTime,
+            duration: dur,
+            type: finalReason,
+            status: 'scheduled',
+            notes: String(args.notes || '').trim(),
+          };
+        }
+
+        setStore((prev) => ({
+          ...prev,
+          appointments: [...prev.appointments.filter((x) => x.id !== savedApt.id), savedApt],
+        }));
+        setCalendarDate(targetDate);
+
+        const docObj = resolvePatientDoctor(targetPatient, clinicDoctors);
+        await logActivity(
+          currentClinic.id,
+          `حجز موعد عبر المساعد الذكي للمريض ${targetPatient.fullName} يوم ${targetDate} الساعة ${chosenTime}`,
+          `AI Co-Pilot booked appointment for ${targetPatient.fullName} on ${targetDate} at ${chosenTime}`
+        );
+        notify(
+          `تم حجز موعد (${targetPatient.fullName}) يوم ${targetDate} الساعة ${formatTime12h(chosenTime, 'ar')}`,
+          `Booked (${targetPatient.fullName}) on ${targetDate} at ${formatTime12h(chosenTime, 'en')}`
+        );
+
+        return {
+          text: isAr
+            ? `✅ *تم تثبيت الموعد في تقويم العيادة بنجاح!*
+• المريض: *${targetPatient.fullName}* (${targetPatient.phone})
+• الطبيب المعالج: ${docObj.name}
+• التاريخ واليوم: *${formatReadableDayDate(
+                targetDate,
+                'ar',
+                todayStr
+              )}*
+• الوقت: *${formatTime12h(chosenTime, 'ar')}* (${dur} دقيقة)
+• الإجراء / السبب: *${finalReason}*`
+            : `✅ *Appointment Booked on Clinic Calendar!*
+• Patient: *${targetPatient.fullName}* (${targetPatient.phone})
+• Treating Doctor: ${docObj.name}
+• Date: *${formatReadableDayDate(
+                targetDate,
+                'en',
+                todayStr
+              )}*
+• Time: *${formatTime12h(chosenTime, 'en')}* (${dur} min)
+• Procedure: *${finalReason}*`,
+          actions: [
+            {
+              kind: 'open_calendar_day',
+              label: isAr ? '📅 فتح اليوم بالتقويم' : '📅 View in Calendar',
+              date: targetDate,
+            },
+            {
+              kind: 'open_whatsapp_apt',
+              label: isAr ? '💬 إرسال تأكيد واتساب' : '💬 WhatsApp Patient',
+              patientId: targetPatient.id,
+              appointmentId: savedApt.id,
+              appointmentFallback: savedApt,
+            },
+            {
+              kind: 'open_patient_chart',
+              label: isAr ? '👤 ملف المريض' : '👤 Patient File',
+              patientId: targetPatient.id,
+            },
+          ],
+        };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 2: MOVE / RESCHEDULE EXISTING APPOINTMENT
+      // -----------------------------------------------------------------
+      if (toolName === 'reschedule_appointment') {
+        const rawPtName = String(args.patientName || '').trim();
+        const matches = findMatchingClinicPatients(rawPtName);
+        if (matches.length === 0) {
+          return {
+            text: isAr
+              ? `لم أجد مريضاً مسجلاً باسم (${rawPtName}) لنقل موعده.`
+              : `Could not find a registered patient named (${rawPtName}) to reschedule.`,
+            actions: [],
+          };
+        }
+        const targetPatient = matches[0].patient;
+        const newDate =
+          parseNaturalDateFromText(args.newDate || '', todayStr) ||
+          (/^\d{4}-\d{2}-\d{2}$/.test(String(args.newDate || '')) ? String(args.newDate) : tomorrowDateStr);
+
+        // Locate patient's next upcoming (or today's) active appointment
+        const existingApt = clinicAppointments
+          .filter(
+            (a) =>
+              a.patientId === targetPatient.id &&
+              a.date >= todayStr &&
+              a.status !== 'cancelled' &&
+              a.status !== 'missed'
+          )
+          .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
+
+        if (!existingApt) {
+          // No active upcoming appointment -> book a brand new one on newDate instead!
+          return executeInternalAiToolCall(
+            'book_appointment',
+            {
+              patientName: targetPatient.fullName,
+              date: newDate,
+              time: args.newTime || '',
+              treatmentType: args.newTreatmentType || '',
+            },
+            rLang
+          );
+        }
+
+        const requestedTime =
+          (/^\d{2}:\d{2}$/.test(String(args.newTime || '').trim())
+            ? String(args.newTime).trim()
+            : parseNaturalTimeFromText(args.newTime || '')) || existingApt.time;
+        const dur = Number(existingApt.duration) || 30;
+        const nextType = String(args.newTreatmentType || existingApt.type || 'مراجعة').trim();
+
+        const slotCheck = checkCalendarSlotAndSuggest(newDate, requestedTime, dur, existingApt.id);
+        if (!slotCheck.isFree) {
+          const conflictPtName = patientMap[slotCheck.conflictApt?.patientId]?.fullName || (isAr ? 'مريض آخر' : 'another patient');
+          const chipActions = [];
+          if (slotCheck.suggestedSlot) {
+            chipActions.push({
+              kind: 'run_ai_prompt',
+              label: isAr
+                ? `⚡ نقل إلى الساعة ${formatTime12h(slotCheck.suggestedSlot, 'ar')}`
+                : `⚡ Move to ${formatTime12h(slotCheck.suggestedSlot, 'en')}`,
+              prompt: isAr
+                ? `انقل موعد ${targetPatient.fullName} إلى تاريخ ${newDate} الساعة ${slotCheck.suggestedSlot}`
+                : `Move ${targetPatient.fullName}'s appointment to ${newDate} at ${slotCheck.suggestedSlot}`,
+            });
+          }
+          return {
+            text: isAr
+              ? `⚠️ الوقت ${formatTime12h(requestedTime, 'ar')} يوم ${newDate} محجوز للمريض (${conflictPtName}).${
+                  slotCheck.suggestedSlot
+                    ? ` أقرب وقت متاح هو **${formatTime12h(slotCheck.suggestedSlot, 'ar')}**:`
+                    : ''
+                }`
+              : `⚠️ ${newDate} at ${formatTime12h(requestedTime, 'en')} is already booked for (${conflictPtName}).`,
+            actions: chipActions,
+          };
+        }
+
+        const oldDate = existingApt.date;
+        const oldTime = existingApt.time;
+        let updatedApt = {
+          ...existingApt,
+          date: newDate,
+          time: slotCheck.slot,
+          type: nextType,
+        };
+
+        if (supabase && !isDemoMode) {
+          const { data: aRow, error: aErr } = await supabase
+            .from('appointments')
+            .update({
+              appointment_date: newDate,
+              appointment_time: slotCheck.slot,
+              appointment_type: nextType,
+            })
+            .eq('id', existingApt.id)
+            .select('*')
+            .single();
+          if (aErr) {
+            return {
+              text: isAr
+                ? `⚠️ خطأ أثناء نقل الموعد سحابياً: ${formatCloudErrorMessage(aErr, 'ar')}`
+                : `⚠️ Cloud error moving appointment: ${formatCloudErrorMessage(aErr, 'en')}`,
+              actions: [],
+            };
+          }
+          updatedApt = mapAptFromDb(aRow);
+        }
+
+        setStore((prev) => ({
+          ...prev,
+          appointments: prev.appointments.map((x) => (x.id === updatedApt.id ? updatedApt : x)),
+        }));
+        setCalendarDate(newDate);
+
+        await logActivity(
+          currentClinic.id,
+          `نقل موعد ${targetPatient.fullName} عبر المساعد الذكي من ${oldDate} إلى ${newDate} الساعة ${slotCheck.slot}`,
+          `AI Co-Pilot moved ${targetPatient.fullName} from ${oldDate} to ${newDate} at ${slotCheck.slot}`
+        );
+        notify(
+          `تم نقل موعد (${targetPatient.fullName}) إلى ${newDate} الساعة ${formatTime12h(slotCheck.slot, 'ar')}`,
+          `Moved (${targetPatient.fullName}) to ${newDate} at ${formatTime12h(slotCheck.slot, 'en')}`
+        );
+
+        return {
+          text: isAr
+            ? `✅ *تم نقل موعد المريض بنجاح!*
+• المريض: *${targetPatient.fullName}*
+• من: ${oldDate} (${formatTime12h(
+                oldTime,
+                'ar'
+              )})
+• إلى الموعد الجديد: *${formatReadableDayDate(newDate, 'ar', todayStr)}* الساعة *${formatTime12h(
+                slotCheck.slot,
+                'ar'
+              )}*
+• السبب: ${nextType}`
+            : `✅ *Appointment Rescheduled!*
+• Patient: *${targetPatient.fullName}*
+• From: ${oldDate} (${formatTime12h(
+                oldTime,
+                'en'
+              )})
+• New Slot: *${formatReadableDayDate(newDate, 'en', todayStr)}* at *${formatTime12h(
+                slotCheck.slot,
+                'en'
+              )}*
+• Procedure: ${nextType}`,
+          actions: [
+            {
+              kind: 'open_calendar_day',
+              label: isAr ? '📅 فتح اليوم الجديد بالتقويم' : '📅 View New Day',
+              date: newDate,
+            },
+            {
+              kind: 'open_whatsapp_apt',
+              label: isAr ? '💬 إبلاغ المريض واتساب' : '💬 Notify on WhatsApp',
+              patientId: targetPatient.id,
+              appointmentId: updatedApt.id,
+              appointmentFallback: updatedApt,
+            },
+          ],
+        };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 3: ADD NEW PATIENT (+ OPTIONAL APPOINTMENT & IQD BALANCE)
+      // -----------------------------------------------------------------
+      if (toolName === 'add_patient') {
+        const cleanName = String(args.fullName || '').trim();
+        if (!cleanName) {
+          return {
+            text: isAr ? 'يرجى ذكر اسم المريض الكامل لإضافته.' : 'Please provide the patient full name.',
+            actions: [],
+          };
+        }
+        const cleanPhone = normalizeDigits(String(args.phone || '')).trim() || '07700000000';
+        const chosenDept =
+          String(args.department || '').toLowerCase() === 'beauty' ||
+          /(تجميل|ليزر|فيلر|بوتوكس|هيدرا|beauty|laser|filler|botox)/i.test(
+            `${args.notes || ''} ${args.appointmentReason || ''}`
+          )
+            ? 'beauty'
+            : 'dental';
+
+        const matchedDoc =
+          (args.doctorName &&
+            clinicDoctors.find((d) =>
+              normalizeArabicForSearch(d.name).includes(normalizeArabicForSearch(args.doctorName))
+            )) ||
+          clinicDoctors[0] || { id: 'doc_owner', name: currentClinic.ownerName || 'الطبيب المالك' };
+
+        const totalIQD = parseIQDNumber(args.totalAmountIQD || 0);
+        const paidIQD = parseIQDNumber(args.paidAmountIQD || 0);
+        const initChart = {
+          ...getEmptyClinicalChart(chosenDept, matchedDoc.id, matchedDoc.name),
+          paymentLogs:
+            paidIQD > 0
+              ? [
+                  {
+                    id: 'pay_' + Date.now(),
+                    date: todayStr,
+                    amount: paidIQD,
+                    doctorId: matchedDoc.id,
+                    doctorName: matchedDoc.name,
+                    note: 'دفعة أولى عند التسجيل',
+                  },
+                ]
+              : [],
+        };
+
+        let createdPt = null;
+        if (supabase && !isDemoMode) {
+          const { data: pRow, error: pErr } = await supabase
+            .from('patients')
+            .insert({
+              clinic_id: currentClinic.id,
+              full_name: cleanName,
+              phone: cleanPhone,
+              total_amount_iqd: totalIQD,
+              paid_amount_iqd: paidIQD,
+              notes: String(args.notes || '').trim(),
+              clinical_chart: initChart,
+              registration_date: todayStr,
+            })
+            .select('*')
+            .single();
+          if (pErr) {
+            return {
+              text: isAr
+                ? `⚠️ خطأ أثناء حفظ المريض سحابياً: ${formatCloudErrorMessage(pErr, 'ar')}`
+                : `⚠️ Cloud error saving patient: ${formatCloudErrorMessage(pErr, 'en')}`,
+              actions: [],
+            };
+          }
+          createdPt = mapPatientFromDb(pRow);
+        } else {
+          createdPt = {
+            id: 'p_' + Date.now(),
+            clinicId: currentClinic.id,
+            fullName: cleanName,
+            phone: cleanPhone,
+            email: '',
+            dob: '',
+            gender: '',
+            registrationDate: todayStr,
+            totalAmount: totalIQD,
+            paidAmount: paidIQD,
+            notes: String(args.notes || '').trim(),
+            clinicalChart: initChart,
+          };
+        }
+
+        setStore((prev) => ({
+          ...prev,
+          patients: [createdPt, ...prev.patients.filter((x) => x.id !== createdPt.id)],
+        }));
+        await logActivity(
+          currentClinic.id,
+          `إضافة مريض جديد عبر المساعد الذكي: ${createdPt.fullName} (${matchedDoc.name})`,
+          `AI Co-Pilot added new patient: ${createdPt.fullName} (${matchedDoc.name})`
+        );
+
+        let aptExtraText = '';
+        const chipActions = [
+          {
+            kind: 'open_patient_chart',
+            label: isAr ? '👤 فتح ملف المريض' : '👤 Open Patient File',
+            patientId: createdPt.id,
+          },
+        ];
+
+        // If appointmentDate was also passed, book the appointment too!
+        if (args.appointmentDate) {
+          const parsedDate =
+            parseNaturalDateFromText(args.appointmentDate, todayStr) ||
+            (/^\d{4}-\d{2}-\d{2}$/.test(String(args.appointmentDate)) ? String(args.appointmentDate) : null);
+          if (parsedDate) {
+            const reqTime =
+              (/^\d{2}:\d{2}$/.test(String(args.appointmentTime || '').trim())
+                ? String(args.appointmentTime).trim()
+                : parseNaturalTimeFromText(args.appointmentTime || '')) || '';
+            const slotCheck = checkCalendarSlotAndSuggest(parsedDate, reqTime, 30, null);
+            if (slotCheck.isFree) {
+              const aptReason =
+                String(args.appointmentReason || '').trim() ||
+                (chosenDept === 'beauty'
+                  ? isAr
+                    ? 'جلسة تجميل / ليزر'
+                    : 'Beauty / Laser Session'
+                  : isAr
+                  ? 'كشف واستشارة'
+                  : 'Checkup & Consultation');
+              let newAptObj = null;
+              if (supabase && !isDemoMode) {
+                const { data: aRow } = await supabase
+                  .from('appointments')
+                  .insert({
+                    clinic_id: currentClinic.id,
+                    patient_id: createdPt.id,
+                    appointment_date: parsedDate,
+                    appointment_time: slotCheck.slot,
+                    duration_minutes: 30,
+                    appointment_type: aptReason,
+                    status: 'scheduled',
+                    notes: '',
+                  })
+                  .select('*')
+                  .single();
+                if (aRow) newAptObj = mapAptFromDb(aRow);
+              } else {
+                newAptObj = {
+                  id: 'apt_' + (Date.now() + 2),
+                  clinicId: currentClinic.id,
+                  patientId: createdPt.id,
+                  date: parsedDate,
+                  time: slotCheck.slot,
+                  duration: 30,
+                  type: aptReason,
+                  status: 'scheduled',
+                  notes: '',
+                };
+              }
+              if (newAptObj) {
+                setStore((prev) => ({
+                  ...prev,
+                  appointments: [...prev.appointments, newAptObj],
+                }));
+                aptExtraText = isAr
+                  ? `
+• 📅 تم تثبيت موعده: *${formatReadableDayDate(parsedDate, 'ar', todayStr)}* الساعة *${formatTime12h(
+                      slotCheck.slot,
+                      'ar'
+                    )}* (${aptReason})`
+                  : `
+• 📅 Scheduled Appointment: *${parsedDate}* at *${formatTime12h(
+                      slotCheck.slot,
+                      'en'
+                    )}* (${aptReason})`;
+                chipActions.unshift({
+                  kind: 'open_calendar_day',
+                  label: isAr ? '📅 فتح اليوم بالتقويم' : '📅 View in Calendar',
+                  date: parsedDate,
+                });
+              }
+            }
+          }
+        }
+
+        notify(`تمت إضافة المريض (${createdPt.fullName}) بنجاح!`, `Added patient (${createdPt.fullName})!`);
+
+        return {
+          text: isAr
+            ? `✅ *تم تسجيل المريض الجديد في العيادة!*
+• الاسم: *${createdPt.fullName}* (${createdPt.phone})
+• القسم: ${
+                chosenDept === 'beauty' ? 'التجميل والليزر' : 'طب الأسنان'
+              } | الطبيب: ${matchedDoc.name}
+• الحساب المالي: الكلي ${formatIQD(
+                totalIQD,
+                'ar'
+              )} | الواصل ${formatIQD(paidIQD, 'ar')} | المتبقي ${formatIQD(
+                Math.max(0, totalIQD - paidIQD),
+                'ar'
+              )}${aptExtraText}`
+            : `✅ *New Patient Added & Synced!*
+• Name: *${createdPt.fullName}* (${createdPt.phone})
+• Dept: ${
+                chosenDept === 'beauty' ? 'Beauty & Laser' : 'Dental'
+              } | Doctor: ${matchedDoc.name}
+• Balance: Total ${formatIQD(
+                totalIQD,
+                'en'
+              )} | Paid ${formatIQD(paidIQD, 'en')} | Remaining ${formatIQD(
+                Math.max(0, totalIQD - paidIQD),
+                'en'
+              )}${aptExtraText}`,
+          actions: chipActions,
+        };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 4: RECORD IQD INSTALLMENT PAYMENT
+      // -----------------------------------------------------------------
+      if (toolName === 'record_payment') {
+        const rawPtName = String(args.patientName || '').trim();
+        let amount = parseIQDNumber(args.amountIQD);
+        if (amount > 0 && amount < 1000) amount = amount * 1000; // e.g. 50 -> 50,000 IQD
+
+        if (!amount || amount <= 0) {
+          return {
+            text: isAr
+              ? 'يرجى تحديد مبلغ الدفعة بالدينار العراقي (مثال: "سجل دفعة 50 الف لزهراء").'
+              : 'Please specify the payment amount in IQD (e.g. "Record payment of 50,000 for Zahraa").',
+            actions: [],
+          };
+        }
+
+        const matches = findMatchingClinicPatients(rawPtName);
+        if (matches.length === 0) {
+          return {
+            text: isAr
+              ? `لم أجد مريضاً مسجلاً باسم (${rawPtName}) لتسجيل الدفعة.`
+              : `Could not find a registered patient named (${rawPtName}) to record payment.`,
+            actions: [],
+          };
+        }
+        const targetPatient = matches[0].patient;
+        const assignedDoc = resolvePatientDoctor(targetPatient, clinicDoctors);
+        const baseChart = normalizeClinicalChart(targetPatient.clinicalChart);
+        const newPaid = (Number(targetPatient.paidAmount) || 0) + amount;
+        const total = Number(targetPatient.totalAmount) || 0;
+        const newRem = Math.max(0, total - newPaid);
+
+        const nextChart = {
+          ...baseChart,
+          doctorId: assignedDoc.id,
+          doctorName: assignedDoc.name,
+          paymentLogs: [
+            ...(baseChart.paymentLogs || []),
+            {
+              id: 'pay_' + Date.now(),
+              date: todayStr,
+              amount,
+              doctorId: assignedDoc.id,
+              doctorName: assignedDoc.name,
+              note: String(args.note || '').trim() || 'دفعة مسجلة عبر المساعد الذكي',
+            },
+          ],
+        };
+
+        if (supabase && !isDemoMode) {
+          const { error: pErr } = await supabase
+            .from('patients')
+            .update({
+              paid_amount_iqd: newPaid,
+              clinical_chart: nextChart,
+            })
+            .eq('id', targetPatient.id);
+          if (pErr) {
+            return {
+              text: isAr
+                ? `⚠️ خطأ أثناء حفظ الدفعة سحابياً: ${formatCloudErrorMessage(pErr, 'ar')}`
+                : `⚠️ Cloud error recording payment: ${formatCloudErrorMessage(pErr, 'en')}`,
+              actions: [],
+            };
+          }
+        }
+
+        setStore((prev) => ({
+          ...prev,
+          patients: prev.patients.map((p) =>
+            p.id === targetPatient.id ? { ...p, paidAmount: newPaid, clinicalChart: nextChart } : p
+          ),
+        }));
+
+        await logActivity(
+          currentClinic.id,
+          `استلام دفعة ${formatIQD(amount, 'ar')} من ${targetPatient.fullName} عبر المساعد الذكي (${assignedDoc.name})`,
+          `AI Co-Pilot recorded ${formatIQD(amount, 'en')} payment from ${targetPatient.fullName} (${assignedDoc.name})`
+        );
+        notify(
+          `تم تسجيل دفعة ${formatIQD(amount, 'ar')} للمريض (${targetPatient.fullName})`,
+          `Recorded ${formatIQD(amount, 'en')} for (${targetPatient.fullName})`
+        );
+
+        return {
+          text: isAr
+            ? `✅ *تم تسجيل الدفعة المالية وإضافتها لإيرادات الطبيب!*
+• المريض: *${targetPatient.fullName}*
+• الطبيب المعالج: ${assignedDoc.name}
+• الدفعة المستلمة الآن: *+${formatIQD(
+                amount,
+                'ar'
+              )}*
+• إجمالي المدفوع الجديد: *${formatIQD(newPaid, 'ar')}* (من أصل ${formatIQD(
+                total,
+                'ar'
+              )})
+• المتبقي بذمة المريض: *${formatIQD(newRem, 'ar')}*`
+            : `✅ *Payment Recorded & Added to Doctor Revenues!*
+• Patient: *${targetPatient.fullName}*
+• Treating Doctor: ${assignedDoc.name}
+• New Payment: *+${formatIQD(
+                amount,
+                'en'
+              )}*
+• Total Paid Now: *${formatIQD(newPaid, 'en')}* (of ${formatIQD(
+                total,
+                'en'
+              )})
+• Remaining Balance: *${formatIQD(newRem, 'en')}*`,
+          actions: [
+            {
+              kind: 'open_whatsapp_pay',
+              label: isAr ? '💬 إرسال كشف الحساب واتساب' : '💬 WhatsApp Receipt',
+              patientId: targetPatient.id,
+            },
+            {
+              kind: 'open_patient_chart',
+              label: isAr ? '👤 فتح الدفعات والملف' : '👤 Open Payments',
+              patientId: targetPatient.id,
+              detailTab: 'payments',
+            },
+          ],
+        };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 5: GET SCHEDULE FOR ANY DATE (TODAY / TOMORROW / 2d / DATE)
+      // -----------------------------------------------------------------
+      if (toolName === 'get_schedule_for_date') {
+        const targetDate =
+          parseNaturalDateFromText(args.date || '', todayStr) ||
+          (/^\d{4}-\d{2}-\d{2}$/.test(String(args.date || '')) ? String(args.date) : todayStr);
+
+        const dayList = clinicAppointments
+          .filter((a) => a.date === targetDate && a.status !== 'cancelled' && a.status !== 'missed')
+          .sort((a, b) => a.time.localeCompare(b.time));
+
+        if (dayList.length === 0) {
+          return {
+            text: isAr
+              ? `📅 لا توجد مواعيد مسجلة ليوم *${formatReadableDayDate(targetDate, 'ar', todayStr)}*.`
+              : `📅 No appointments scheduled on *${formatReadableDayDate(targetDate, 'en', todayStr)}*.`,
+            actions: [
+              {
+                kind: 'open_calendar_day',
+                label: isAr ? `📅 فتح يوم ${targetDate} بالتقويم` : `📅 Open ${targetDate} in Calendar`,
+                date: targetDate,
+              },
+            ],
+          };
+        }
+
+        const rowsTxt = dayList
+          .map((a, i) => {
+            const pt = patientMap[a.patientId];
+            const doc = resolvePatientDoctor(pt, clinicDoctors);
+            const spec = getAppointmentSpecialtyDetails(pt, a, rLang);
+            const pay = pt ? getPaymentMeta(pt) : null;
+            const remBit =
+              pay && pay.remaining > 0
+                ? isAr
+                  ? ` | متبقي: ${formatIQD(pay.remaining, 'ar')}`
+                  : ` | Due: ${formatIQD(pay.remaining, 'en')}`
+                : '';
+            return `${i + 1}. ⏰ *${formatTime12h(a.time, rLang)}* — *${pt?.fullName || '—'}* (${pt?.phone || ''})
+   ${
+              spec.badgeLabel
+            } • ${a.type} | 👨‍⚕️ ${doc.name}${remBit}`;
+          })
+          .join('\n');
+
+        return {
+          text: isAr
+            ? `📅 *جدول مواعيد ${formatReadableDayDate(targetDate, 'ar', todayStr)} — الإجمالي (${dayList.length}) مراجعين:*
+
+${rowsTxt}`
+            : `📅 *Schedule for ${formatReadableDayDate(targetDate, 'en', todayStr)} — Total (${dayList.length}) patient(s):*
+
+${rowsTxt}`,
+          actions: [
+            {
+              kind: 'open_calendar_day',
+              label: isAr ? '📅 فتح هذا اليوم بالتقويم' : '📅 Open Day in Calendar',
+              date: targetDate,
+            },
+          ],
+        };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 6: FIND PATIENT(S) BY NAME OR PHONE
+      // -----------------------------------------------------------------
+      if (toolName === 'find_patient') {
+        const matches = findMatchingClinicPatients(args.query || '');
+        if (matches.length === 0) {
+          return {
+            text: isAr
+              ? `لم أجد مريضاً مسجلاً يطابق (${args.query || '—'}).`
+              : `No registered patient found matching (${args.query || '—'}).`,
+            actions: [],
+          };
+        }
+
+        const topMatches = matches.slice(0, 5);
+        const cardsTxt = topMatches
+          .map(({ patient: pt }) => {
+            const pay = getPaymentMeta(pt);
+            const doc = resolvePatientDoctor(pt, clinicDoctors);
+            const cases = buildPatientWorkingCasesList(pt).map((c) => c.label).join(' ، ');
+            const nextA = patientScheduleMap[pt.id]?.nextApt;
+            return isAr
+              ? `📋 *${pt.fullName}* (${pt.phone})
+• الطبيب المعالج: ${doc.name}
+• الحالات المسجلة: ${
+                  cases || pt.notes || 'لا توجد حالة تخصصية بعد'
+                }
+• الحساب المالي: الكلي ${formatIQD(pay.total, 'ar')} | الواصل ${formatIQD(
+                  pay.paid,
+                  'ar'
+                )} | المتبقي *${formatIQD(pay.remaining, 'ar')}*
+• الموعد القادم: ${
+                  nextA
+                    ? `${formatReadableDayDate(nextA.date, 'ar', todayStr)} الساعة ${formatTime12h(
+                        nextA.time,
+                        'ar'
+                      )} (${nextA.type})`
+                    : 'لا يوجد موعد قادم محدد'
+                }`
+              : `📋 *${pt.fullName}* (${pt.phone})
+• Treating Doctor: ${doc.name}
+• Working Cases: ${
+                  cases || pt.notes || 'None logged'
+                }
+• Balance: Total ${formatIQD(pay.total, 'en')} | Paid ${formatIQD(
+                  pay.paid,
+                  'en'
+                )} | Remaining *${formatIQD(pay.remaining, 'en')}*
+• Next Appt: ${
+                  nextA
+                    ? `${nextA.date} at ${formatTime12h(nextA.time, 'en')} (${nextA.type})`
+                    : 'None scheduled'
+                }`;
+          })
+          .join('\n\n');
+
+        const chipActions = [];
+        topMatches.slice(0, 3).forEach(({ patient: pt }) => {
+          chipActions.push({
+            kind: 'open_patient_chart',
+            label: isAr ? `👤 ملف ${pt.fullName}` : `👤 ${pt.fullName} Chart`,
+            patientId: pt.id,
+          });
+        });
+        if (topMatches.length === 1) {
+          chipActions.push({
+            kind: 'open_whatsapp_pay',
+            label: isAr ? '💬 كشف حساب واتساب' : '💬 WhatsApp Balance',
+            patientId: topMatches[0].patient.id,
+          });
+        }
+
+        return { text: cardsTxt, actions: chipActions };
+      }
+
+      // -----------------------------------------------------------------
+      // ACTION 7: LIST PATIENTS WHO HAVE NOT PAID FULLY (UNPAID BALANCES)
+      // -----------------------------------------------------------------
+      if (toolName === 'list_unpaid_patients') {
+        const docFilterNorm = normalizeArabicForSearch(args.doctorName || '');
+        const debtors = clinicPatients
+          .map((p) => ({ p, pay: getPaymentMeta(p), doc: resolvePatientDoctor(p, clinicDoctors) }))
+          .filter((x) => {
+            if (x.pay.remaining <= 0) return false;
+            if (!docFilterNorm) return true;
+            return normalizeArabicForSearch(x.doc.name).includes(docFilterNorm);
+          })
+          .sort((a, b) => b.pay.remaining - a.pay.remaining);
+
+        if (debtors.length === 0) {
+          return {
+            text: isAr
+              ? '✓ ممتاز! لا يوجد أي مرضى عليهم ديون أو أقساط متبقية حالياً — جميع الحسابات مسددة بالكامل.'
+              : '✓ Great news! No patients have unpaid remaining balances right now.',
+            actions: [],
+          };
+        }
+
+        const totalOwed = debtors.reduce((s, x) => s + x.pay.remaining, 0);
+        const topLines = debtors
+          .slice(0, 15)
+          .map(
+            (x, i) =>
+              `${i + 1}. *${x.p.fullName}* (${x.p.phone}) — المتبقي: *${formatIQD(
+                x.pay.remaining,
+                rLang
+              )}* (${isAr ? 'الواصل' : 'Paid'}: ${formatIQD(x.pay.paid, rLang)} / ${formatIQD(
+                x.pay.total,
+                rLang
+              )}) | 👨‍⚕️ ${x.doc.name}`
+          )
+          .join('\n');
+
+        const chips = debtors.slice(0, 3).map((x) => ({
+          kind: 'open_patient_chart',
+          label: `💰 ${x.p.fullName}`,
+          patientId: x.p.id,
+          detailTab: 'payments',
+        }));
+        chips.push({
+          kind: 'open_tab',
+          label: isAr ? '📊 فتح الإيرادات والأطباء' : '📊 Open Revenues Tab',
+          tabId: 'revenues',
+        });
+
+        return {
+          text: isAr
+            ? `🧾 *المرضى الذين لم يسددوا المبلغ بالكامل (${debtors.length} مريض — إجمالي المتبقي ${formatIQD(
+                totalOwed,
+                'ar'
+              )}):*
+
+${topLines}`
+            : `🧾 *Patients Not Paid in Full (${debtors.length} patients — Total Remaining ${formatIQD(
+                totalOwed,
+                'en'
+              )}):*
+
+${topLines}`,
+          actions: chips,
+        };
+      }
+
+      return { text: '', actions: [] };
+    },
+    [
+      currentClinic,
+      lang,
+      todayStr,
+      tomorrowDateStr,
+      findMatchingClinicPatients,
+      clinicDoctors,
+      supabase,
+      isDemoMode,
+      checkCalendarSlotAndSuggest,
+      patientMap,
+      clinicAppointments,
+      clinicPatients,
+      buildPatientWorkingCasesList,
+      patientScheduleMap,
+      normalizeArabicForSearch,
+      notify,
+    ]
+  );
+
+  // Build rich live clinic context snapshot + Action Tool instructions for Gemini internal assistant
+  const buildInternalClinicSystemPrompt = useCallback(
+    (userQuestion = '') => {
+      if (!currentClinic) return '';
+      const formatAptBrief = (list) =>
+        list.length === 0
+          ? 'None'
+          : list
+              .slice(0, 25)
+              .map((a) => {
+                const pt = patientMap[a.patientId];
+                const doc = resolvePatientDoctor(pt, clinicDoctors);
+                const spec = getAppointmentSpecialtyDetails(pt, a, lang);
+                const pay = pt ? getPaymentMeta(pt) : null;
+                return `- ${formatTime12h(a.time, lang)} (24h: ${a.time}) | Patient: ${pt?.fullName || 'Unknown'} (${
+                  pt?.phone || ''
+                }) | Doctor: ${doc.name} | Category: ${spec.badgeLabel} | For: ${a.type} | Status: ${a.status}${
+                  spec.clinicalPrepSummary ? ` | Chart: ${spec.clinicalPrepSummary}` : ''
+                }${pay && pay.remaining > 0 ? ` | Remaining Due: ${formatIQD(pay.remaining, lang)}` : ''}`;
+              })
+              .join('\n');
+
+      const doctorsSummaryTxt = doctorRevenueAnalytics.doctorSummaries
+        .map(
+          (ds) =>
+            `- ${ds.doctor.name} (${ds.doctor.specialty}, Share ${ds.doctor.sharePercent}%): ${ds.patientsCount} patients, ${
+              ds.totalWorkingCases
+            } active cases [Endo:${ds.endoCount}, Crown:${ds.prosthoCount}, Ortho:${ds.orthoCount}, Beauty:${
+              ds.beautyCount
+            }], Contracted Total: ${formatIQD(ds.totalTreatmentIQD, lang)}, All-Time Collected: ${formatIQD(
+              ds.allTimePaidIQD,
+              lang
+            )}, Doctor Net Share: ${formatIQD(
+              Math.round((ds.allTimePaidIQD * (Number(ds.doctor.sharePercent) || 100)) / 100),
+              lang
+            )}, Remaining Patient Debt: ${formatIQD(ds.remainingDebtIQD, lang)}`
+        )
+        .join('\n');
+
+      const allPatientsRosterTxt = clinicPatients
+        .slice(0, 80)
+        .map((p) => {
+          const pay = getPaymentMeta(p);
+          const doc = resolvePatientDoctor(p, clinicDoctors);
+          const nextA = patientScheduleMap[p.id]?.nextApt;
+          return `- ${p.fullName} | Phone: ${p.phone} | Doctor: ${doc.name} | Total: ${pay.total} IQD, Paid: ${pay.paid} IQD, Remaining: ${
+            pay.remaining
+          } IQD${nextA ? ` | Next Appt: ${nextA.date} ${nextA.time} (${nextA.type})` : ''}`;
+        })
+        .join('\n');
+
+      return `You are the v18 Action AI Co-Pilot for the clinic owner, doctors, and assistant at "${currentClinic.name}" (${currentClinic.city}, Iraq).
+Current Baghdad Date (Today): ${todayStr} (${getWeekdayName(todayStr, 'en', true)} / ${getWeekdayName(todayStr, 'ar', true)})
+Tomorrow (1 Day Later): ${tomorrowDateStr} (${getWeekdayName(tomorrowDateStr, 'en', true)})
+2 Days Later: ${twoDaysDateStr} (${getWeekdayName(twoDaysDateStr, 'en', true)})
+Clinic Hours: ${currentClinic.openTime || '09:00'} to ${currentClinic.closeTime || '20:30'}
+
+OVERALL CLINIC SNAPSHOT:
+- Active Patients: ${clinicPatients.length} (Dental: ${dentalPatientsCount}, Beauty & Laser: ${beautyPatientsCount})
+- Total Collected Cash (All-Time): ${formatIQD(stats.totalCollected, lang)}
+- Total Remaining Unpaid Receivables (Debts): ${formatIQD(stats.totalReceivables, lang)}
+
+PER-DOCTOR REVENUES & WORKING CASES (${clinicDoctors.length} DOCTORS):
+${doctorsSummaryTxt || 'No doctors'}
+
+TODAY'S SCHEDULE (${todayStr} — ${stats.todayApts.length} appointments):
+${formatAptBrief(stats.todayApts)}
+
+TOMORROW'S SCHEDULE (${tomorrowDateStr} — ${advanceAlerts.tomorrowApts.length} appointments):
+${formatAptBrief(advanceAlerts.tomorrowApts)}
+
+2-DAYS-AHEAD SCHEDULE (${twoDaysDateStr} — ${advanceAlerts.twoDaysApts.length} appointments):
+${formatAptBrief(advanceAlerts.twoDaysApts)}
+
+REGISTERED CLINIC PATIENTS ROSTER (Use exact fullName when calling tools):
+${allPatientsRosterTxt || 'No registered patients yet'}
+
+ACTION & TOOL CALLING RULES:
+1. Whenever the doctor/owner asks to BOOK/PUT a patient on the calendar (e.g. "put Zahraa in appointment calendar two days later", "احجز لمصطفى بعد يومين الساعة 5"), ALWAYS call the \`book_appointment\` function with the computed YYYY-MM-DD \`date\` (relative to Today ${todayStr}) and 24-hour HH:MM \`time\`.
+2. Whenever asked to MOVE / RESCHEDULE / POSTPONE an appointment, call \`reschedule_appointment\`.
+3. Whenever asked to ADD / CREATE / REGISTER a new patient, call \`add_patient\`.
+4. Whenever asked to RECORD / ADD an IQD payment or installment received from a patient, call \`record_payment\`.
+5. Whenever asked for appointments on a specific date beyond the summaries above, call \`get_schedule_for_date\`. Whenever asked to find a patient by name/phone, call \`find_patient\`. Whenever asked which patients have not paid fully / have debts, call \`list_unpaid_patients\`.
+6. For general questions or revenue comparisons, answer concisely and accurately in the user's language (Arabic/Iraqi if Arabic, English if English) strictly from the data above.`;
+    },
+    [
+      currentClinic,
+      todayStr,
+      tomorrowDateStr,
+      twoDaysDateStr,
+      lang,
+      clinicPatients,
+      dentalPatientsCount,
+      beautyPatientsCount,
+      stats,
+      clinicDoctors,
+      doctorRevenueAnalytics.doctorSummaries,
+      advanceAlerts,
+      patientMap,
+      patientScheduleMap,
+    ]
+  );
+
+  // =====================================================================
+  // DETERMINISTIC BILINGUAL LOCAL ACTION & ANALYTICS AGENT (NO API KEY NEEDED!)
+  // =====================================================================
+  const runLocalClinicSmartAgent = useCallback(
+    async (rawQ) => {
+      const rawTrim = String(rawQ || '').trim();
+      const q = normalizeDigits(rawTrim).toLowerCase();
+      const isEn = /[a-z]{3,}/i.test(q) && !/[\u0600-\u06FF]/.test(q);
+      const rLang = isEn ? 'en' : lang;
+      const isAr = rLang === 'ar';
+
+      const parsedDate = parseNaturalDateFromText(rawTrim, todayStr);
+      const parsedTime = parseNaturalTimeFromText(rawTrim);
+      const parsedProc = extractProcedureFromCommand(rawTrim, rLang);
+      const phoneMatch = normalizeDigits(rawTrim).match(/\b((?:00964|964|07)\d{8,10})\b/);
+
+      // 1. DETECT "RECORD PAYMENT" COMMAND ("سجل دفعة 50 الف لزهراء" / "استلمت 100,000 من مصطفى" / "record payment 75k for Sara")
+      const isPaymentAction =
+        /(?:سجل|اضف|أضف|إضافة|اضافة|استلمت|استلام|دفع|دفعت|تسديد)\s*(?:دفعة|دفعه|قسط|واصل|مبلغ)/i.test(q) ||
+        /(?:record|add|log|received)\s+(?:a\s+)?(?:payment|installment)/i.test(q) ||
+        (/^(?:دفعة|دفعه|payment)\b/i.test(q) && parseNaturalIQDFromText(rawTrim) > 0);
+
+      if (isPaymentAction) {
+        const amt = parseNaturalIQDFromText(rawTrim);
+        return executeInternalAiToolCall(
+          'record_payment',
+          { patientName: rawTrim, amountIQD: amt },
+          rLang
+        );
+      }
+
+      // 2. DETECT "MOVE / RESCHEDULE APPOINTMENT" COMMAND ("انقل موعد سرى إلى بعد يومين" / "move Sara's appointment to Thursday")
+      const isRescheduleAction =
+        /(?:انقل|نقل|أجل|اجل|تأجيل|تاجيل|غير|تغيير|حول)\s+(?:موعد|جلسة|جلسه)?/i.test(q) ||
+        /(?:move|reschedule|postpone|shift|change)\s+(?:appointment|apt|visit|for)?/i.test(q);
+
+      if (isRescheduleAction && (parsedDate || parsedTime)) {
+        return executeInternalAiToolCall(
+          'reschedule_appointment',
+          {
+            patientName: rawTrim,
+            newDate: parsedDate || tomorrowDateStr,
+            newTime: parsedTime || '',
+            newTreatmentType: parsedProc || '',
+          },
+          rLang
+        );
+      }
+
+      // 3. DETECT "ADD NEW PATIENT" COMMAND ("اضف مريض جديد علي كريم 0770..." / "add new patient Ali Kareem 0770...")
+      const isAddPatientAction =
+        /(?:اضف|أضف|إضافة|اضافة|سجل|تسجيل|انشئ|أنشئ)\s+(?:مريض|مريضة|مراجع|مراجعة)(?:\s+جديد(?:ة)?)?/i.test(q) ||
+        /(?:add|create|register)\s+(?:a\s+)?(?:new\s+)?(?:patient|client)/i.test(q);
+
+      if (isAddPatientAction) {
+        // Extract name after "مريض جديد" / "مريض" / "new patient" / "patient"
+        let extractedName = rawTrim
+          .replace(/(?:اضف|أضف|إضافة|اضافة|سجل|تسجيل|انشئ|أنشئ)\s+(?:مريض|مريضة|مراجع|مراجعة)(?:\s+جديد(?:ة)?)?\s*(?:باسم|اسمه|اسمها)?/i, '')
+          .replace(/(?:add|create|register)\s+(?:a\s+)?(?:new\s+)?(?:patient|client)\s*(?:named)?/i, '')
+          .replace(/\b(?:00964|964|07)\d{8,10}\b/g, ' ')
+          .split(/(?:الكلي|الواصل|المبلغ|بمبلغ|موعد|بعد|يوم|بتاريخ|الساعة|total|paid|on|at|tomorrow|in\s+\d)/i)[0]
+          .replace(/[^\u0600-\u06FFa-zA-Z\s]/g, ' ')
+          .trim();
+
+        const totalMatch = normalizeDigits(rawTrim).match(/(?:الكلي|كلي|total)\s*[:=]?\s*(\d[\d,\.]*\s*(?:الف|ألف|مليون|k)?)/i);
+        const paidMatch = normalizeDigits(rawTrim).match(/(?:الواصل|واصل|المدفوع|مدفوع|دفعة|paid)\s*[:=]?\s*(\d[\d,\.]*\s*(?:الف|ألف|مليون|k)?)/i);
+
+        return executeInternalAiToolCall(
+          'add_patient',
+          {
+            fullName: extractedName,
+            phone: phoneMatch ? phoneMatch[1] : '',
+            totalAmountIQD: totalMatch ? parseNaturalIQDFromText(totalMatch[1]) : 0,
+            paidAmountIQD: paidMatch ? parseNaturalIQDFromText(paidMatch[1]) : 0,
+            appointmentDate: parsedDate || '',
+            appointmentTime: parsedTime || '',
+            appointmentReason: parsedProc || '',
+          },
+          rLang
+        );
+      }
+
+      // 4. DETECT "BOOK / PUT IN CALENDAR" COMMAND
+      // ("احجز لزهراء بعد يومين" / "ضع مصطفى بالتقويم يوم الخميس" / "put Zahraa in appointment calendar two days later")
+      const isBookAction =
+        /(?:احجز|حجز|ثبت|تثبيت|خل|خلي|ضع|حط|جدول\s+موعد|اضف\s+موعد|أضف\s+موعد|سجل\s+موعد)/i.test(q) ||
+        /(?:\bput\b|\bbook\b|\bschedule\b|\bset\s+up\b|\badd\s+appointment\b)/i.test(q);
+
+      if (isBookAction) {
+        let candidateName = rawTrim;
+        const ptMatches = findMatchingClinicPatients(rawTrim);
+        if (ptMatches.length === 0) {
+          // Try extracting a new patient's name from the booking sentence
+          candidateName = rawTrim
+            .replace(/(?:احجز|حجز|ثبت|خلي|خل|ضع|حط|اضف|أضف|سجل)\s*(?:موعد)?\s*(?:للمريض|للمريضة|لـ|ل|الى|إلى)?/i, '')
+            .replace(/(?:put|book|schedule|add)\s*(?:an?\s+)?(?:appointment)?\s*(?:for)?/i, '')
+            .replace(/\b(?:00964|964|07)\d{8,10}\b/g, ' ')
+            .split(/(?:في\s+التقويم|بالتقويم|بعد|يوم|بتاريخ|غداً|غدا|باجر|اليوم|الساعة|ساعة|\bin\s+(?:the\s+)?(?:appointment\s+)?calendar|\bon\b|\bat\b|\btwo\b|\btomorrow\b|\btoday\b|\bin\s+\d|\d+\s+days?)/i)[0]
+            .replace(/[^\u0600-\u06FFa-zA-Z\s]/g, ' ')
+            .trim();
+        }
+
+        return executeInternalAiToolCall(
+          'book_appointment',
+          {
+            patientName: ptMatches.length > 0 ? rawTrim : candidateName || rawTrim,
+            patientPhone: phoneMatch ? phoneMatch[1] : '',
+            date: parsedDate || tomorrowDateStr,
+            time: parsedTime || '',
+            treatmentType: parsedProc || '',
+          },
+          rLang
+        );
+      }
+
+      // 5. DETECT "UNPAID / NOT PAID FULLY / DEBTS" QUERY
+      if (/(دين|ديون|متبقي|اقساط|أقساط|ذمة|بذمته|غير\s*مدفوع|ما\s*دافع|لم\s*يسدد|مو\s*مسدد|not\s+paid|unpaid|debt|remain|owe|balance)/i.test(q)) {
+        return executeInternalAiToolCall('list_unpaid_patients', {}, rLang);
+      }
+
+      // 6. DETECT SCHEDULE / APPOINTMENTS LIST QUERY FOR TODAY, TOMORROW, 2 DAYS LATER, OR SPECIFIC DATE
+      const asksForSchedule = /(مواعيد|جدول|قائمة\s*مرضى|مراجعين|منو\s*عدنا|منو\s*عندنا|تنبيه|schedule|appointments?|patient\s*lists?|who\s+is\s+(?:coming|scheduled))/i.test(q);
+      if (asksForSchedule) {
+        if (/(غداً\s*وبعد|غدا\s*وبعد|tomorrow\s*(?:and|&)\s*(?:in\s*)?2|تنبيهات)/i.test(q)) {
+          return {
+            text: buildStaffBriefingText('both'),
+            actions: [
+              { kind: 'open_tab', label: isAr ? '🔔 فتح مركز التنبيهات' : '🔔 Open Alerts Tab', tabId: 'alerts' },
+            ],
+          };
+        }
+        if (parsedDate) {
+          return executeInternalAiToolCall('get_schedule_for_date', { date: parsedDate }, rLang);
+        }
+        // Default to today's schedule if user asked "tell me appointments / جدول المواعيد" without another date
+        return executeInternalAiToolCall('get_schedule_for_date', { date: todayStr }, rLang);
+      }
+
+      // 7. DETECT REVENUES & PER-DOCTOR EARNINGS QUERY
+      if (/(ايراد|إيراد|دخل|ارباح|أرباح|مقبوض|فلوس|طبيب|أطباء|اطباء|نسب|حصة|حصص|revenue|earn|money|doctor|share|collect)/i.test(q)) {
+        const docLines = doctorRevenueAnalytics.doctorSummaries.map((ds) => {
+          const pct = Number(ds.doctor.sharePercent) || 100;
+          const netAll = Math.round((ds.allTimePaidIQD * pct) / 100);
+          return isAr
+            ? `• *${ds.doctor.name}* (${ds.doctor.specialty}): ${ds.patientsCount} مريض (${ds.totalWorkingCases} حالة) | المقبوض: ${formatIQD(
+                ds.allTimePaidIQD,
+                'ar'
+              )}${pct < 100 ? ` | صافي الطبيب (${pct}%): ${formatIQD(netAll, 'ar')}` : ''} | المتبقي عند مرضاه: ${formatIQD(
+                ds.remainingDebtIQD,
+                'ar'
+              )}`
+            : `• *${ds.doctor.name}* (${ds.doctor.specialty}): ${ds.patientsCount} pts (${ds.totalWorkingCases} cases) | Collected: ${formatIQD(
+                ds.allTimePaidIQD,
+                'en'
+              )}${pct < 100 ? ` | Net (${pct}%): ${formatIQD(netAll, 'en')}` : ''} | Remaining: ${formatIQD(
+                ds.remainingDebtIQD,
+                'en'
+              )}`;
+        });
+        return {
+          text: isAr
+            ? `💰 *ملخص إيرادات العيادة والأطباء:*
+• إجمالي المقبوض الكلي: ${formatIQD(
+                stats.totalCollected,
+                'ar'
+              )}
+• إجمالي المبالغ المتبقية (الديون): ${formatIQD(
+                stats.totalReceivables,
+                'ar'
+              )}
+
+*تفصيل كل طبيب:*
+${docLines.join('\n')}`
+            : `💰 *Clinic & Per-Doctor Revenues:*
+• Total Collected: ${formatIQD(
+                stats.totalCollected,
+                'en'
+              )}
+• Total Remaining Receivables: ${formatIQD(
+                stats.totalReceivables,
+                'en'
+              )}
+
+*By Doctor:*
+${docLines.join('\n')}`,
+          actions: [
+            { kind: 'open_tab', label: isAr ? '📊 فتح الإيرادات والأطباء' : '📊 Open Revenues Tab', tabId: 'revenues' },
+          ],
+        };
+      }
+
+      // 8. DETECT PATIENT SEARCH BY NAME OR PHONE
+      const ptMatches = findMatchingClinicPatients(rawTrim);
+      if (ptMatches.length > 0 || /(?:ابحث|بحث|ملف|المريض|المريضة|find|search|lookup|patient)/i.test(q)) {
+        if (ptMatches.length > 0) {
+          return executeInternalAiToolCall('find_patient', { query: rawTrim }, rLang);
+        }
+      }
+
+      // 9. DETECT ACTIVE CLINICAL CASES SUMMARY
+      if (/(حالات|عصب|جذر|زركون|تاج|جسر|تركيب|تقويم|تجميل|فيلر|بوتوكس|ليزر|هيدرا|case|endo|crown|bridge|ortho|beauty|laser|filler|botox)/i.test(q)) {
+        const tTotals = doctorRevenueAnalytics.totals;
+        return {
+          text: isAr
+            ? `🦷 *ملخص الحالات العلاجية الشغالة في العيادة (${tTotals.totalWorkingCases} حالة):*
+• علاج العصب وحشوات الجذور: ${tTotals.endoCount}
+• التيجان والجسور والزركون: ${tTotals.prosthoCount}
+• حالات تقويم الأسنان الفعالة: ${tTotals.orthoCount}
+• جلسات التجميل والفيلر والليزر: ${tTotals.beautyCount}`
+            : `🦷 *Active Working Clinical Cases (${tTotals.totalWorkingCases} total):*
+• Endodontics (Root Canal): ${tTotals.endoCount}
+• Crown & Bridge / Zirconia: ${tTotals.prosthoCount}
+• Active Orthodontics: ${tTotals.orthoCount}
+• Beauty, Filler & Laser: ${tTotals.beautyCount}`,
+          actions: [
+            { kind: 'open_tab', label: isAr ? '📊 تفصيل حالات كل طبيب' : '📊 Per-Doctor Cases', tabId: 'revenues' },
+          ],
+        };
+      }
+
+      // 10. DEFAULT EXECUTIVE SUMMARY + ACTION EXAMPLES
+      return {
+        text: isAr
+          ? `📊 *الملخص الفوري لـ (${currentClinic?.name}):*
+• مواعيد اليوم (${todayStr}): ${stats.todayApts.length} مراجعين
+• تنبيهات غداً (${tomorrowDateStr}): ${advanceAlerts.tomorrowApts.length} مراجعين | بعد يومين: ${advanceAlerts.twoDaysApts.length} مراجعين
+• إجمالي المرضى النشطين: ${clinicPatients.length} (أطباء العيادة: ${clinicDoctors.length})
+• إجمالي المقبوض: ${formatIQD(
+              stats.totalCollected,
+              'ar'
+            )} | المتبقي (ديون): ${formatIQD(
+              stats.totalReceivables,
+              'ar'
+            )}
+
+💡 *جرّب كتابة أمر مباشر مثل:*
+• "احجز لزهراء بعد يومين الساعة 4:30 تقويم"
+• "سجل دفعة 50 الف لزهراء"
+• "منو المرضى اللي ما دافعين كامل؟"
+• "اعطني مواعيد اليوم"`
+          : `📊 *Live Snapshot for (${currentClinic?.name}):*
+• Today's Appointments (${todayStr}): ${stats.todayApts.length}
+• Tomorrow (${tomorrowDateStr}): ${advanceAlerts.tomorrowApts.length} | In 2 Days: ${advanceAlerts.twoDaysApts.length}
+• Active Patients: ${clinicPatients.length} (${clinicDoctors.length} doctors)
+• Total Collected: ${formatIQD(
+              stats.totalCollected,
+              'en'
+            )} | Remaining Receivables: ${formatIQD(
+              stats.totalReceivables,
+              'en'
+            )}
+
+💡 *Try an action command:*
+• "Put Zahraa in the calendar two days later at 4:30 PM for Ortho"
+• "Record payment of 50,000 for Zahraa"
+• "Which patients have not paid fully?"
+• "Tell me today's patient appointments"`,
+        actions: [
+          { kind: 'open_calendar_day', label: isAr ? '📅 جدول اليوم' : '📅 Today Schedule', date: todayStr },
+          { kind: 'open_tab', label: isAr ? '💰 الإيرادات والأطباء' : '💰 Revenues', tabId: 'revenues' },
+        ],
+      };
+    },
+    [
+      lang,
+      todayStr,
+      tomorrowDateStr,
+      executeInternalAiToolCall,
+      findMatchingClinicPatients,
+      buildStaffBriefingText,
+      doctorRevenueAnalytics,
+      stats,
+      advanceAlerts,
+      clinicPatients.length,
+      clinicDoctors.length,
+      currentClinic?.name,
+    ]
+  );
+
+  const handleSendInternalAiQuestion = async (presetText = null) => {
+    const clean = String(presetText ?? internalAiInput).trim();
+    if (!clean || !currentClinic || internalAiTyping) return;
+
+    const historySnap = internalAiMessages;
+    const userMsg = { id: 'iu_' + Date.now(), sender: 'user', text: clean };
+    setInternalAiMessages((prev) => [...prev, userMsg]);
+    if (presetText === null) setInternalAiInput('');
+
+    const isEnQuery = /[a-z]{3,}/i.test(clean) && !/[\u0600-\u06FF]/.test(clean);
+    const replyLang = isEnQuery ? 'en' : lang;
+
+    setInternalAiTyping(true);
+    try {
+      if (liveAiStatus.isLive) {
+        const res = await callLiveGeminiChat({
+          systemInstruction: buildInternalClinicSystemPrompt(clean),
+          historyMessages: historySnap,
+          userText: clean,
+          apiKey: liveAiStatus.effectiveKey,
+          modelId: liveAiStatus.model,
+          proxyUrl: liveAiStatus.effectiveProxy,
+          tools: INTERNAL_CLINIC_AI_TOOLS,
+        });
+
+        if (res.ok) {
+          // If Gemini invoked one or more clinic action/query tools, execute them live on Supabase + Store!
+          if (Array.isArray(res.functionCalls) && res.functionCalls.length > 0) {
+            const combinedTexts = [];
+            const combinedActions = [];
+            for (const fc of res.functionCalls) {
+              const execRes = await executeInternalAiToolCall(fc.name, fc.args || {}, replyLang);
+              if (execRes?.text) combinedTexts.push(execRes.text);
+              if (Array.isArray(execRes?.actions)) combinedActions.push(...execRes.actions);
+            }
+            if (res.text && combinedTexts.length === 0) {
+              combinedTexts.push(res.text);
+            }
+            setInternalAiMessages((prev) => [
+              ...prev,
+              {
+                id: 'ia_' + Date.now(),
+                sender: 'ai',
+                text: combinedTexts.join('\n\n'),
+                actions: combinedActions,
+                engine: 'gemini',
+                modelUsed: res.modelUsed,
+              },
+            ]);
+            return;
+          }
+
+          if (res.text) {
+            setInternalAiMessages((prev) => [
+              ...prev,
+              {
+                id: 'ia_' + Date.now(),
+                sender: 'ai',
+                text: res.text,
+                actions: [],
+                engine: 'gemini',
+                modelUsed: res.modelUsed,
+              },
+            ]);
+            return;
+          }
+        }
+      }
+
+      // Automatic zero-downtime fallback to Local Action & Analytics Smart Agent
+      const localRes = await runLocalClinicSmartAgent(clean);
+      setInternalAiMessages((prev) => [
+        ...prev,
+        {
+          id: 'ia_' + (Date.now() + 1),
+          sender: 'ai',
+          text: localRes.text,
+          actions: localRes.actions || [],
+          engine: 'rules',
+        },
+      ]);
+    } finally {
+      setInternalAiTyping(false);
+    }
+  };
+
   // Export Per-Doctor Revenues, Working Cases & Patient Money Ledger to Excel CSV
   const handleExportDoctorRevenuesCsv = () => {
     if (!currentClinic) return;
@@ -6891,6 +9396,17 @@ I would like to activate/renew my clinic subscription via SuperQi:
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Live Internal Doctor & Owner AI Co-Pilot Button */}
+            <button
+              type="button"
+              onClick={() => setShowInternalAiOpen(true)}
+              title={t('افتح المساعد الذكي للطبيب ومالك العيادة', 'Open Doctor & Clinic Owner AI Assistant')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-gradient-to-r from-[#0f2942] to-teal-700 hover:opacity-95 text-white text-xs font-extrabold shadow-sm transition"
+            >
+              <Bot className="w-4 h-4 text-teal-200" />
+              <span className="hidden xl:inline">{t('مساعد الطبيب AI', 'Ask AI')}</span>
+            </button>
+
             {/* Live 1-Day & 2-Day Advance Notification Bell */}
             <button
               type="button"
@@ -9780,6 +12296,172 @@ I would like to activate/renew my clinic subscription via SuperQi:
                     <ExternalLink className="w-4 h-4" />
                     <span>{t('معاينة وتجربة المساعد الآن', 'Test Live AI Page')}</span>
                   </button>
+                </div>
+
+                {/* LIVE GEMINI AI ENGINE CONFIGURATION & 1-CLICK CONNECTION TEST */}
+                <div className="bg-white rounded-3xl border-2 border-teal-500/40 shadow-sm p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${
+                            liveAiStatus.isLive
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-50 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          ●{' '}
+                          {liveAiStatus.isLive
+                            ? t('محرك Gemini AI الحي مفعل ومباشر ✨', 'Live Gemini AI Active ✨')
+                            : t('وضع الرد الذكي التلقائي (أضف مفتاح Gemini للذكاء الحي)', 'Built-In Smart Rules Active (Add Key for Live Gemini)')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowInternalAiOpen(true)}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold"
+                        >
+                          <Bot className="w-3.5 h-3.5 text-teal-300" />
+                          <span>{t('فتح مساعد الطبيب والمالك الذكي', 'Open Internal Doctor AI')}</span>
+                        </button>
+                      </div>
+                      <h4 className="font-extrabold text-base text-[#0f2942] mt-2">
+                        {t(
+                          'تفعيل الذكاء الاصطناعي التفاعلي الحي (Google Gemini AI) للمرضى وللطبيب',
+                          'Connect Live Google Gemini AI (For Public Patient Bot & Internal Clinic Co-Pilot)'
+                        )}
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                        {t(
+                          'احصل على مفتاح مجاني من (aistudio.google.com) والصقه أدناه ليفهم البوت اللهجة العراقية والأسئلة المركبة ويرد بذكاء حي، مع بقاء نظام القواعد الذكي كبديل فوري تلقائي 100% في حال انقطاع الإنترنت.',
+                          'Paste a free Gemini API key from aistudio.google.com to enable natural multi-turn Arabic/Iraqi & English AI conversations, with automatic zero-downtime fallback to your built-in smart reply rules.'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        {t('مفتاح Google Gemini API Key (مجاني من Google AI Studio):', 'Google Gemini API Key (Free from Google AI Studio):')}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showGeminiKey ? 'text' : 'password'}
+                          dir="ltr"
+                          placeholder={
+                            liveAiStatus.usingEnvKey
+                              ? 'Configured via VITE_GEMINI_API_KEY ✓'
+                              : 'AIzaSy...'
+                          }
+                          value={geminiKeyInput}
+                          onChange={(e) => setGeminiKeyInput(e.target.value)}
+                          className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-300 text-xs font-mono bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowGeminiKey(!showGeminiKey)}
+                          className="absolute inset-y-0 right-3 flex items-center text-slate-400 hover:text-slate-700"
+                        >
+                          {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        {t('موديل Gemini المفضل:', 'Gemini Model:')}
+                      </label>
+                      <select
+                        value={geminiModelChoice}
+                        onChange={(e) => setGeminiModelChoice(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                      >
+                        {GEMINI_MODEL_OPTIONS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {lang === 'ar' ? m.ar : m.en}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      {t(
+                        'اختياري للمحترفين: رابط خادم وسيط آمن (Supabase Edge Function / Cloudflare Worker Proxy URL) أو متغير VITE_GEMINI_API_KEY:',
+                        'Optional Production Proxy URL (Supabase Edge Function / Cloudflare Worker) or set VITE_GEMINI_API_KEY in Cloudflare:'
+                      )}
+                    </label>
+                    <input
+                      type="url"
+                      dir="ltr"
+                      placeholder="https://<project>.supabase.co/functions/v1/clinic-ai (Optional)"
+                      value={aiProxyInput}
+                      onChange={(e) => setAiProxyInput(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-slate-50"
+                    />
+                  </div>
+
+                  {geminiTestStatus && (
+                    <div
+                      className={`p-3 rounded-2xl border text-xs font-bold leading-relaxed ${
+                        geminiTestStatus.loading
+                          ? 'bg-sky-50 border-sky-200 text-sky-900'
+                          : geminiTestStatus.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {geminiTestStatus.msg}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveGeminiConfig}
+                        className="px-4 py-2 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shadow-sm"
+                      >
+                        {t('حفظ مفتاح وإعدادات Gemini', 'Save Gemini Settings')}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(geminiTestStatus?.loading)}
+                        onClick={handleTestLiveGeminiConnection}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          {geminiTestStatus?.loading
+                            ? t('جاري الفحص...', 'Testing...')
+                            : t('اختبار اتصال Gemini الحي الآن', 'Test Live Gemini Now')}
+                        </span>
+                      </button>
+                    </div>
+
+                    {(geminiKeyInput || aiProxyInput) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGeminiKeyInput('');
+                          setAiProxyInput('');
+                          try {
+                            localStorage.removeItem(LOCAL_GEMINI_KEY_STORAGE);
+                            localStorage.removeItem(LOCAL_AI_PROXY_STORAGE);
+                          } catch (e) {
+                            // ignore
+                          }
+                          setGeminiTestStatus(null);
+                          notify('تم مسح المفتاح والعودة للرد الذكي المحلي', 'Cleared key — reverted to built-in smart rules');
+                        }}
+                        className="text-xs font-bold text-rose-600 hover:underline"
+                      >
+                        {t('مسح المفتاح المحفوظ', 'Clear Saved Key')}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Step 1 & Step 2: Shareable Link + WhatsApp Business Auto-Greeting */}
@@ -14328,6 +17010,218 @@ ${snippet}` : snippet,
                 {t('تم وإغلاق', 'Done')}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* FLOATING LAUNCHER BUTTON: INTERNAL CLINIC OWNER & DOCTOR AI ASSISTANT */}
+      {!showInternalAiOpen && !subscriptionMeta.isExpired && (
+        <button
+          type="button"
+          onClick={() => setShowInternalAiOpen(true)}
+          className={`fixed bottom-5 z-40 ${
+            isRTL ? 'left-5' : 'right-5'
+          } inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-gradient-to-r from-[#0f2942] to-teal-700 hover:scale-[1.02] active:scale-95 text-white shadow-xl border border-teal-400/30 transition`}
+        >
+          <Bot className="w-5 h-5 text-amber-300" />
+          <div className="text-right">
+            <span className="block text-xs font-extrabold leading-tight">
+              {t('مساعد الطبيب الذكي AI', 'Ask Clinic AI')}
+            </span>
+            <span className="block text-[10px] text-teal-200 leading-tight">
+              {liveAiStatus.isLive ? '● Gemini AI' : t('● فوري + ذكي', '● Smart Ready')}
+            </span>
+          </div>
+        </button>
+      )}
+
+      {/* SLIDE-OVER DRAWER: INTERNAL CLINIC OWNER & DOCTOR LIVE AI ASSISTANT */}
+      {showInternalAiOpen && (
+        <div className="fixed inset-0 z-[65] bg-slate-900/50 flex justify-end" dir={isRTL ? 'rtl' : 'ltr'}>
+          <div className="fixed inset-0" onClick={() => setShowInternalAiOpen(false)} />
+          <div className="relative z-10 w-full max-w-lg bg-white h-full shadow-2xl flex flex-col border-x border-slate-200">
+            {/* Drawer Header */}
+            <div className="bg-gradient-to-r from-[#0f2942] to-teal-800 text-white p-4 sm:p-5 space-y-2 shrink-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                    <Bot className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-extrabold text-sm sm:text-base">
+                        {t('المساعد الذكي للطبيب ومالك العيادة', 'Clinic Owner & Doctor AI Co-Pilot')}
+                      </h3>
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                          liveAiStatus.isLive
+                            ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/40'
+                            : 'bg-amber-400/20 text-amber-200 border border-amber-300/30'
+                        }`}
+                      >
+                        ● {liveAiStatus.isLive ? 'Gemini AI' : t('قواعد ذكية فورية', 'Smart Rules')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-teal-100 mt-0.5">
+                      {t(
+                        'متصل مباشرة بمواعيد عيادتك، حالات الأطباء، الإيرادات، والديون',
+                        'Connected live to your schedule, doctors’ working cases, revenues & balances'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {!liveAiStatus.isLive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInternalAiOpen(false);
+                        setActiveTab('ai_receptionist');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-400 text-[#0f2942] text-[10px] font-extrabold"
+                    >
+                      {t('تفعيل Gemini', 'Setup Gemini')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowInternalAiOpen(false)}
+                    className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Messages Area */}
+            <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-slate-50">
+              {internalAiMessages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs sm:text-sm whitespace-pre-line leading-relaxed shadow-sm ${
+                      m.sender === 'user'
+                        ? 'bg-[#0f2942] text-white rounded-br-sm'
+                        : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
+                    }`}
+                  >
+                    <div>{m.text}</div>
+
+                    {/* Interactive 1-Tap Action Chips (Calendar Jump, WhatsApp, Open Chart, Conflict Auto-Book) */}
+                    {m.sender === 'ai' && Array.isArray(m.actions) && m.actions.length > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                        {m.actions.map((chip, cIdx) => (
+                          <button
+                            key={cIdx}
+                            type="button"
+                            onClick={() => handleExecuteAiChatChip(chip)}
+                            className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-900 hover:text-white border border-teal-200 text-[11px] font-extrabold transition shadow-sm"
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {m.sender === 'ai' && m.engine && (
+                      <div className="mt-1.5 pt-1 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
+                        <span>
+                          {m.engine === 'gemini'
+                            ? `✨ Gemini Action AI (${m.modelUsed || liveAiStatus.model})`
+                            : t('⚡ منفذ أوامر العيادة الفوري', '⚡ Instant Clinic Action Agent')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(m.text);
+                            notify('تم نسخ رد المساعد الذكي', 'Copied AI reply');
+                          }}
+                          className="text-teal-600 hover:underline font-bold"
+                        >
+                          {t('نسخ', 'Copy')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {internalAiTyping && (
+                <div className="flex justify-start">
+                  <div className="bg-white text-teal-800 border border-teal-200 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-teal-600" />
+                    <span>{t('جاري تحليل بيانات العيادة وكتابة الرد...', 'Analyzing clinic data & typing...')}</span>
+                  </div>
+                </div>
+              )}
+              <div ref={internalAiEndRef} />
+            </div>
+
+            {/* 1-Tap Doctor & Owner Smart Prompts & Action Examples */}
+            <div className="px-3 py-2 bg-white border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto shrink-0">
+              {(lang === 'ar'
+                ? [
+                    'اعطني جدول مواعيد اليوم 📅',
+                    'منو المرضى اللي ما دافعين كامل؟ 🧾',
+                    'منو عدنا مواعيد غداً وبعد يومين؟ 🔔',
+                    'كم إيرادات وحالات كل طبيب؟ 💰',
+                    ...(clinicPatients[0]
+                      ? [`احجز لـ ${clinicPatients[0].fullName} بعد يومين الساعة 5 مراجعة 📅`]
+                      : []),
+                  ]
+                : [
+                    'Tell me today’s patient appointments 📅',
+                    'Which patients have not paid fully? 🧾',
+                    'Who is scheduled tomorrow & in 2 days? 🔔',
+                    'Show each doctor’s revenues & cases 💰',
+                    ...(clinicPatients[0]
+                      ? [`Put ${clinicPatients[0].fullName} in calendar two days later at 5 PM 📅`]
+                      : []),
+                  ]
+              ).map((chip, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={internalAiTyping}
+                  onClick={() => handleSendInternalAiQuestion(chip)}
+                  className="px-3 py-1.5 rounded-full bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+
+            {/* Input Form */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendInternalAiQuestion();
+              }}
+              className="p-3 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0"
+            >
+              <input
+                type="text"
+                value={internalAiInput}
+                onChange={(e) => setInternalAiInput(e.target.value)}
+                placeholder={t(
+                  'احجز لمريض بعد يومين، سجل دفعة، ابحث بالاسم، أو اسأل عن مواعيد اليوم والديون...',
+                  'Book patient 2 days later, record payment, search by name, or ask today’s schedule...'
+                )}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+              <button
+                type="submit"
+                disabled={internalAiTyping || !internalAiInput.trim()}
+                className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-extrabold text-xs flex items-center gap-1.5 shrink-0"
+              >
+                <Send className="w-4 h-4" />
+                <span>{t('إرسال', 'Send')}</span>
+              </button>
+            </form>
           </div>
         </div>
       )}
