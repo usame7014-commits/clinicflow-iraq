@@ -15807,34 +15807,6 @@ ${snippet}` : snippet,
                           </div>
                         </div>
 
-                        {/* BOX 2: QUICK ADD NEW INSTALLMENT ON TOP OF PAID */}
-                        <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-xs font-extrabold text-emerald-950">
-                              {t('إضافة دفعة قسط جديدة فوق المدفوع الحالي:', 'Add New Installment Payment on Top of Paid:')}
-                            </p>
-                            <button
-                              type="button"
-                              disabled={parseIQDNumber(paymentAddAmount) === 0}
-                              onClick={() => handleRecordInstallment(selectedPatient)}
-                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0 shadow-sm"
-                            >
-                              {t(
-                                `+ تسجيل وإضافة الدفعة (${formatIQD(paymentAddAmount, lang)})`,
-                                `+ Record Installment (${formatIQD(paymentAddAmount, lang)})`
-                              )}
-                            </button>
-                          </div>
-                          <SmartIQDInput
-                            label={t('اختر مقدار الدفعة الجديدة بالضغط على الأزرار:', 'Tap buttons to build new payment:')}
-                            value={paymentAddAmount}
-                            onChange={(val) => setPaymentAddAmount(val)}
-                            accent="emerald"
-                            lang={lang}
-                            compact={true}
-                          />
-                        </div>
-
                         {/* PAYMENT LOGS HISTORY FOR THIS PATIENT & TREATING DOCTOR */}
                         {Array.isArray(clinicalDraft.paymentLogs) && clinicalDraft.paymentLogs.length > 0 && (
                           <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2">
