@@ -4896,8 +4896,15 @@ I would like to activate/renew my clinic subscription via SuperQi:
         .reverse()
         .find((l) => Number(l?.amount) > 0);
 
-      const sched = patientScheduleMap[livePt.id];
-      const linkedApt = appointment || sched?.nextApt || sched?.lastApt || null;
+      const ptAptsSorted = clinicAppointments
+        .filter((a) => a.patientId === livePt.id)
+        .slice()
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+      const nextUpcomingApt =
+        ptAptsSorted.find((a) => a.date >= todayStr && a.status !== 'cancelled' && a.status !== 'missed') || null;
+      const pastApts = ptAptsSorted.filter((a) => a.date < todayStr || a.status === 'completed');
+      const lastPastApt = pastApts.length > 0 ? pastApts[pastApts.length - 1] : null;
+      const linkedApt = appointment || nextUpcomingApt || lastPastApt || null;
 
       const autoServiceParts = [];
       if (linkedApt?.type) autoServiceParts.push(linkedApt.type);
@@ -4946,8 +4953,8 @@ I would like to activate/renew my clinic subscription via SuperQi:
         thisPaymentIQD: String(todayPayVal),
         totalAmountIQD: String(totalVal),
         paidAmountIQD: String(paidVal),
-        nextAptText: sched?.nextApt
-          ? `${sched.nextApt.date} (${formatTime12h(sched.nextApt.time, lang)}) — ${sched.nextApt.type}`
+        nextAptText: nextUpcomingApt
+          ? `${nextUpcomingApt.date} (${formatTime12h(nextUpcomingApt.time, lang)}) — ${nextUpcomingApt.type}`
           : '',
         footerNote:
           lang === 'ar'
@@ -4955,7 +4962,7 @@ I would like to activate/renew my clinic subscription via SuperQi:
             : 'Thank you for trusting our clinic — wishing you lasting health and a bright smile.',
       });
     },
-    [currentClinic, patientMap, clinicDoctors, patientScheduleMap, lang, todayStr]
+    [currentClinic, patientMap, clinicDoctors, clinicAppointments, lang, todayStr]
   );
 
   const handlePrintReceiptNow = () => {
