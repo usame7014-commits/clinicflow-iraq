@@ -46,6 +46,7 @@ import {
   Upload,
   RotateCcw,
   Archive,
+  Printer,
 } from 'lucide-react';
 
 // =====================================================================
@@ -3704,6 +3705,8 @@ export default function ClinicFlowIraq() {
   });
 
   const [whatsAppModal, setWhatsAppModal] = useState(null);
+  const [receiptModal, setReceiptModal] = useState(null);
+  const desiredPatientTabRef = useRef(null);
   const [copiedText, setCopiedText] = useState(false);
   const [savingBusy, setSavingBusy] = useState(false);
 
@@ -4871,6 +4874,400 @@ I would like to activate/renew my clinic subscription via SuperQi:
     }
   };
 
+  const openPatientChartTab = useCallback((patientOrId, targetTab = null) => {
+    const pid = typeof patientOrId === 'string' ? patientOrId : patientOrId?.id;
+    if (!pid) return;
+    desiredPatientTabRef.current = targetTab;
+    setSelectedPatientId(pid);
+    if (targetTab) {
+      setPatientDetailTab(targetTab);
+    }
+  }, []);
+
+  const openPrintReceipt = useCallback(
+    (patient, appointment = null, specificPaymentAmount = null, overrideTotals = null) => {
+      if (!patient || !currentClinic) return;
+      const livePt = patientMap[patient.id] || patient;
+      const cc = normalizeClinicalChart(livePt.clinicalChart);
+      const assignedDoc = resolvePatientDoctor(livePt, clinicDoctors);
+      const logs = Array.isArray(cc.paymentLogs) ? cc.paymentLogs : [];
+      const latestPositiveLog = logs
+        .slice()
+        .reverse()
+        .find((l) => Number(l?.amount) > 0);
+
+      const sched = patientScheduleMap[livePt.id];
+      const linkedApt = appointment || sched?.nextApt || sched?.lastApt || null;
+
+      const autoServiceParts = [];
+      if (linkedApt?.type) autoServiceParts.push(linkedApt.type);
+      const casesSummary = summarizeClinicalChartForCsv(livePt.clinicalChart, lang);
+      if (casesSummary) autoServiceParts.push(casesSummary);
+      if (autoServiceParts.length === 0 && (livePt.notes || '').trim()) {
+        autoServiceParts.push(livePt.notes.trim());
+      }
+      const defaultServiceDesc =
+        autoServiceParts.join(' — ') ||
+        (cc.department === 'beauty'
+          ? lang === 'ar'
+            ? 'جلسة تجميل وعناية بالبشرة'
+            : 'Aesthetic & Laser Treatment'
+          : lang === 'ar'
+          ? 'علاج ومراجعة طب أسنان'
+          : 'Dental Treatment & Care');
+
+      const totalVal =
+        overrideTotals?.total !== undefined ? Number(overrideTotals.total) || 0 : Number(livePt.totalAmount) || 0;
+      const paidVal =
+        overrideTotals?.paid !== undefined ? Number(overrideTotals.paid) || 0 : Number(livePt.paidAmount) || 0;
+      const todayPayVal =
+        specificPaymentAmount !== null
+          ? Number(specificPaymentAmount) || 0
+          : latestPositiveLog && latestPositiveLog.date === todayStr
+          ? Number(latestPositiveLog.amount) || 0
+          : paidVal;
+
+      const last4 =
+        String(livePt.phone || '')
+          .replace(/\D/g, '')
+          .slice(-4) || String(Date.now()).slice(-4);
+
+      setReceiptModal({
+        patientId: livePt.id,
+        receiptNo: `RC-${todayStr.replace(/-/g, '')}-${last4}`,
+        issueDate: todayStr,
+        paperSize: 'a5', // 'a5' (Standard Clinic A5/A4) | 'thermal80' (80mm Cashier POS Roll)
+        paymentMethod: lang === 'ar' ? 'نقدي (Cash)' : 'Cash',
+        patientName: livePt.fullName || '',
+        patientPhone: livePt.phone || '',
+        doctorName: assignedDoc?.name || currentClinic.ownerName || '',
+        doctorSpecialty: assignedDoc?.specialty || '',
+        serviceDescription: defaultServiceDesc,
+        thisPaymentIQD: String(todayPayVal),
+        totalAmountIQD: String(totalVal),
+        paidAmountIQD: String(paidVal),
+        nextAptText: sched?.nextApt
+          ? `${sched.nextApt.date} (${formatTime12h(sched.nextApt.time, lang)}) — ${sched.nextApt.type}`
+          : '',
+        footerNote:
+          lang === 'ar'
+            ? 'شكراً لثقتكم بعيادتنا — نتمنى لكم دوام الصحة والعافية والابتسامة الجميلة.'
+            : 'Thank you for trusting our clinic — wishing you lasting health and a bright smile.',
+      });
+    },
+    [currentClinic, patientMap, clinicDoctors, patientScheduleMap, lang, todayStr]
+  );
+
+  const handlePrintReceiptNow = () => {
+    if (!receiptModal || !currentClinic) return;
+    const isAr = lang === 'ar';
+    const isThermal = receiptModal.paperSize === 'thermal80';
+    const totalIQD = parseIQDNumber(receiptModal.totalAmountIQD);
+    const paidIQD = parseIQDNumber(receiptModal.paidAmountIQD);
+    const remIQD = Math.max(0, totalIQD - paidIQD);
+    const thisPayIQD = parseIQDNumber(receiptModal.thisPaymentIQD);
+
+    const cityObj = IRAQI_CITIES.find((c) => c.value === currentClinic.city);
+    const cityLabel = isAr ? cityObj?.ar || currentClinic.city : cityObj?.en || currentClinic.city;
+    const fullAddress = currentClinic.address ? `${cityLabel} — ${currentClinic.address}` : cityLabel;
+
+    const esc = (s) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const pageSizeCss = isThermal ? '80mm auto' : 'A5 portrait';
+    const containerMaxW = isThermal ? '74mm' : '138mm';
+
+    const htmlDoc = `<!DOCTYPE html>
+<html lang="${isAr ? 'ar' : 'en'}" dir="${isAr ? 'rtl' : 'ltr'}">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(currentClinic.name)} - ${esc(receiptModal.receiptNo)}</title>
+  <style>
+    @page { size: ${pageSizeCss}; margin: ${isThermal ? '3mm' : '8mm'}; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      margin: 0;
+      padding: ${isThermal ? '2mm' : '4mm'};
+      direction: ${isAr ? 'rtl' : 'ltr'};
+    }
+    .receipt-box {
+      max-width: ${containerMaxW};
+      margin: 0 auto;
+      border: ${isThermal ? '1px dashed #334155' : '2px solid #0f2942'};
+      border-radius: ${isThermal ? '6px' : '14px'};
+      padding: ${isThermal ? '8px' : '16px 18px'};
+    }
+    .header {
+      text-align: center;
+      border-bottom: 2px solid #0f2942;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+    .clinic-title {
+      font-size: ${isThermal ? '15px' : '20px'};
+      font-weight: 800;
+      color: #0f2942;
+      margin: 0 0 3px 0;
+    }
+    .clinic-sub {
+      font-size: ${isThermal ? '10.5px' : '12px'};
+      color: #334155;
+      margin: 2px 0;
+    }
+    .badge-title {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 3px 12px;
+      border-radius: 999px;
+      background: #0f2942;
+      color: #ffffff;
+      font-size: ${isThermal ? '11px' : '12.5px'};
+      font-weight: 800;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: ${isThermal ? '1fr' : '1fr 1fr'};
+      gap: 6px 12px;
+      font-size: ${isThermal ? '11px' : '12px'};
+      margin-bottom: 12px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .meta-row { display: flex; justify-content: space-between; gap: 6px; }
+    .meta-label { color: #64748b; font-weight: 600; }
+    .meta-val { color: #0f172a; font-weight: 800; }
+    .service-box {
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-bottom: 12px;
+      font-size: ${isThermal ? '11px' : '12.5px'};
+    }
+    .service-label { font-size: 11px; color: #64748b; font-weight: 700; margin-bottom: 3px; }
+    .service-text { font-weight: 700; color: #0f2942; line-height: 1.45; }
+    table.money-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      font-size: ${isThermal ? '11.5px' : '13px'};
+    }
+    table.money-table td {
+      padding: 7px 9px;
+      border: 1px solid #cbd5e1;
+    }
+    table.money-table tr.highlight-paid {
+      background: #ecfdf5;
+      font-weight: 800;
+      color: #065f46;
+    }
+    table.money-table tr.highlight-rem {
+      background: ${remIQD > 0 ? '#fffbeb' : '#f8fafc'};
+      font-weight: 800;
+      color: ${remIQD > 0 ? '#92400e' : '#0f172a'};
+    }
+    .next-apt {
+      font-size: ${isThermal ? '10.5px' : '11.5px'};
+      background: #f0fdfa;
+      border: 1px solid #99f6e4;
+      color: #115e59;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+    .sig-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px dashed #94a3b8;
+      font-size: ${isThermal ? '10px' : '11.5px'};
+      color: #475569;
+    }
+    .footer-note {
+      text-align: center;
+      font-size: ${isThermal ? '10px' : '11px'};
+      color: #475569;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="receipt-box">
+    <div class="header">
+      <h1 class="clinic-title">🦷 ${esc(currentClinic.name)}</h1>
+      <div class="clinic-sub">${esc(receiptModal.doctorName)}${
+      receiptModal.doctorSpecialty ? ` — ${esc(receiptModal.doctorSpecialty)}` : ''
+    }</div>
+      <div class="clinic-sub">📍 ${esc(fullAddress)} | 📞 <span dir="ltr">${esc(currentClinic.phone)}</span></div>
+      <div class="badge-title">${isAr ? 'وصل قبض وكشف حساب مريض' : 'Official Patient Payment Receipt'}</div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-row"><span class="meta-label">${isAr ? 'اسم المريض:' : 'Patient:'}</span><span class="meta-val">${esc(
+      receiptModal.patientName
+    )}</span></div>
+      <div class="meta-row"><span class="meta-label">${isAr ? 'رقم الوصل:' : 'Receipt #:'}</span><span class="meta-val" dir="ltr">${esc(
+      receiptModal.receiptNo
+    )}</span></div>
+      <div class="meta-row"><span class="meta-label">${isAr ? 'هاتف المريض:' : 'Phone:'}</span><span class="meta-val" dir="ltr">${esc(
+      receiptModal.patientPhone
+    )}</span></div>
+      <div class="meta-row"><span class="meta-label">${isAr ? 'التاريخ:' : 'Date:'}</span><span class="meta-val" dir="ltr">${esc(
+      receiptModal.issueDate
+    )}</span></div>
+      <div class="meta-row"><span class="meta-label">${isAr ? 'الطبيب المعالج:' : 'Doctor:'}</span><span class="meta-val">${esc(
+      receiptModal.doctorName
+    )}</span></div>
+      <div class="meta-row"><span class="meta-label">${isAr ? 'طريقة الدفع:' : 'Method:'}</span><span class="meta-val">${esc(
+      receiptModal.paymentMethod
+    )}</span></div>
+    </div>
+
+    <div class="service-box">
+      <div class="service-label">${isAr ? 'تفاصيل الإجراء العلاجي / الخدمة:' : 'Treatment / Procedure Details:'}</div>
+      <div class="service-text">${esc(receiptModal.serviceDescription)}</div>
+    </div>
+
+    <table class="money-table">
+      <tbody>
+        <tr>
+          <td><strong>${isAr ? 'المبلغ الكلي للعلاج (Total Cost)' : 'Total Treatment Cost'}</strong></td>
+          <td style="text-align:${isAr ? 'left' : 'right'};font-weight:800;">${esc(formatIQD(totalIQD, lang))}</td>
+        </tr>
+        ${
+          thisPayIQD > 0
+            ? `<tr class="highlight-paid">
+          <td>${isAr ? 'الدفعة المستلمة بهذا الوصل (Received Now)' : 'Amount Received Now'}</td>
+          <td style="text-align:${isAr ? 'left' : 'right'};">${esc(formatIQD(thisPayIQD, lang))}</td>
+        </tr>`
+            : ''
+        }
+        <tr>
+          <td><strong>${isAr ? 'إجمالي المبلغ المدفوع (Total Paid)' : 'Total Paid to Date'}</strong></td>
+          <td style="text-align:${isAr ? 'left' : 'right'};font-weight:800;color:#047857;">${esc(
+      formatIQD(paidIQD, lang)
+    )}</td>
+        </tr>
+        <tr class="highlight-rem">
+          <td>${isAr ? 'المبلغ المتبقي بذمة المريض (Remaining)' : 'Remaining Balance Due'}</td>
+          <td style="text-align:${isAr ? 'left' : 'right'};">${esc(formatIQD(remIQD, lang))}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    ${
+      receiptModal.nextAptText
+        ? `<div class="next-apt">📅 ${isAr ? 'الموعد القادم:' : 'Next Appointment:'} ${esc(
+            receiptModal.nextAptText
+          )}</div>`
+        : ''
+    }
+
+    <div class="sig-row">
+      <div>${isAr ? 'توقيع وختم العيادة: ________________' : 'Clinic Stamp & Signature: ____________'}</div>
+      <div dir="ltr">${esc(new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }))}</div>
+    </div>
+
+    ${receiptModal.footerNote ? `<div class="footer-note">${esc(receiptModal.footerNote)}</div>` : ''}
+  </div>
+</body>
+</html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(htmlDoc);
+      doc.close();
+      setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch (err) {
+          const w = window.open('', '_blank');
+          if (w) {
+            w.document.write(htmlDoc);
+            w.document.close();
+            w.focus();
+            w.print();
+          }
+        }
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 4000);
+      }, 250);
+    }
+    logActivity(
+      currentClinic.id,
+      `طباعة وصل قبض (${receiptModal.receiptNo}) للمريض ${receiptModal.patientName}`,
+      `Printed receipt (${receiptModal.receiptNo}) for ${receiptModal.patientName}`
+    );
+  };
+
+  // Universal 1-Tap Quick Controls (Edit Info + Edit Payments + Print Receipt) for every screen & card
+  const renderQuickPatientControls = (pt, apt = null, compact = false) => {
+    if (!pt) return null;
+    const pay = getPaymentMeta(pt);
+    return (
+      <div className="inline-flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          onClick={() => openEditPatient(pt)}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold shadow-sm transition"
+          title={t('تعديل اسم ورقم ومعلومات المريض', 'Edit Patient Name, Phone & Info')}
+        >
+          <Edit3 className="w-3 h-3 text-slate-600 shrink-0" />
+          <span>{compact ? t('بيانات', 'Info') : t('تعديل البيانات', 'Edit Info')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openPatientChartTab(pt.id, 'payments')}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-extrabold shadow-sm transition"
+          title={t('تعديل المبلغ الكلي والمدفوع للمريض', 'Adjust Patient Total & Paid IQD')}
+        >
+          <Wallet className="w-3 h-3 text-amber-700 shrink-0" />
+          <span>
+            {compact
+              ? t('الدفعات', 'Pay')
+              : pay.remaining > 0
+              ? `${t('الدفعات', 'Pay')} (${formatIQD(pay.remaining, lang)})`
+              : t('الدفعات ✓', 'Payments ✓')}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openPrintReceipt(pt, apt)}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f2942] hover:bg-[#163a5c] text-white text-[11px] font-extrabold shadow-sm transition"
+          title={t('إصدار وطباعة وصل قبض للمريض مباشرة', 'Print Official Clinic Receipt')}
+        >
+          <Printer className="w-3 h-3 text-teal-300 shrink-0" />
+          <span>{t('وصل', 'Receipt')}</span>
+        </button>
+      </div>
+    );
+  };
+
   useEffect(() => {
     if (!selectedPatientId) return;
     const pt = patientMap[selectedPatientId];
@@ -4883,8 +5280,10 @@ I would like to activate/renew my clinic subscription via SuperQi:
         notes: pt.notes || '',
       });
       setPaymentAddAmount('');
-      // Auto-open the active specialty tab if patient already has records
-      if (chart.department === 'beauty') setPatientDetailTab('beauty');
+      if (desiredPatientTabRef.current) {
+        setPatientDetailTab(desiredPatientTabRef.current);
+        desiredPatientTabRef.current = null;
+      } else if (chart.department === 'beauty') setPatientDetailTab('beauty');
       else if (chart.endoCases.length > 0) setPatientDetailTab('endo');
       else if (chart.prosthoCases.length > 0) setPatientDetailTab('prostho');
       else if (chart.ortho?.active) setPatientDetailTab('ortho');
@@ -7471,10 +7870,7 @@ I can **execute live database actions** and answer weekly, monthly, and daily cl
     }
     if (chip.kind === 'open_patient_chart') {
       if (chip.patientId && patientMap[chip.patientId]) {
-        setSelectedPatientId(chip.patientId);
-        if (chip.detailTab) {
-          setTimeout(() => setPatientDetailTab(chip.detailTab), 0);
-        }
+        openPatientChartTab(chip.patientId, chip.detailTab || null);
       }
       return;
     }
@@ -10074,9 +10470,14 @@ ACTION & TOOL CALLING RULES:
                               </div>
                               <div>
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <p className="font-extrabold text-sm text-slate-900" style={{ color: '#0f2942' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => pt && openPatientChartTab(pt.id)}
+                                    className="font-extrabold text-sm text-slate-900 hover:underline text-right"
+                                    style={{ color: '#0f2942' }}
+                                  >
                                     {pt?.fullName || t('مريض محذوف', 'Unknown Patient')}
-                                  </p>
+                                  </button>
                                   <span
                                     className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
                                       isBeauty
@@ -10086,6 +10487,11 @@ ACTION & TOOL CALLING RULES:
                                   >
                                     {isBeauty ? `💆‍♀️ ${t('تجميل', 'Beauty')}` : `🦷 ${t('أسنان', 'Dental')}`}
                                   </span>
+                                  {pt && (
+                                    <span className="text-[11px] font-mono text-slate-600" dir="ltr">
+                                      {pt.phone}
+                                    </span>
+                                  )}
                                 </div>
                                 <p className={`text-xs font-bold mt-0.5 ${isBeauty ? 'text-purple-900' : 'text-emerald-900'}`}>
                                   {apt.type} • {apt.duration} {t('دقيقة', 'min')}
@@ -10093,7 +10499,9 @@ ACTION & TOOL CALLING RULES:
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {renderQuickPatientControls(pt, apt)}
+
                               <select
                                 value={apt.status}
                                 onChange={(e) => updateAppointmentStatus(apt.id, e.target.value)}
@@ -10113,11 +10521,12 @@ ACTION & TOOL CALLING RULES:
                                 title={t('نقل المريض ليوم آخر أو حجز جلسة قادمة', 'Transfer patient to another day or book next session')}
                               >
                                 <ArrowRightLeft className="w-3.5 h-3.5" />
-                                <span>{t('نقل ليوم آخر', 'Transfer Day')}</span>
+                                <span>{t('نقل', 'Move')}</span>
                               </button>
 
                               {pt && (
                                 <button
+                                  type="button"
                                   onClick={() => openWhatsAppReminder(pt, apt, 'appointment')}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold border border-emerald-200"
                                 >
@@ -10721,18 +11130,22 @@ ACTION & TOOL CALLING RULES:
                               )}
                             </div>
 
-                            {/* Right: Patient Money Summary (Total, Collected, Doctor Share, Remaining) + Quick Open */}
-                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
-                              <div className="grid grid-cols-3 gap-2 text-center bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs min-w-[250px]">
+                            {/* Right: Patient Money Summary (Tap to Edit) + Edit Info + Payments + Print Receipt */}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <div
+                                onClick={() => openPatientChartTab(pt.id, 'payments')}
+                                title={t('اضغط لتعديل المبلغ الكلي والمدفوع', 'Tap to edit Total & Paid IQD')}
+                                className="grid grid-cols-3 gap-2 text-center bg-white hover:bg-teal-50/50 cursor-pointer px-3 py-2 rounded-xl border border-slate-200 hover:border-teal-400 transition text-xs min-w-[245px]"
+                              >
                                 <div>
-                                  <span className="block text-[10px] text-slate-500">{t('الكلي', 'Total')}</span>
+                                  <span className="block text-[10px] text-slate-500">{t('الكلي ✎', 'Total ✎')}</span>
                                   <strong className="font-extrabold text-slate-800">
                                     {formatIQD(item.pay.total, lang)}
                                   </strong>
                                 </div>
                                 <div>
                                   <span className="block text-[10px] text-emerald-700">
-                                    {revenuePeriod === 'all' ? t('المدفوع', 'Paid') : t('مقبوض الفترة', 'Collected')}
+                                    {revenuePeriod === 'all' ? t('المدفوع ✎', 'Paid ✎') : t('مقبوض الفترة', 'Collected')}
                                   </span>
                                   <strong className="font-extrabold text-emerald-700">
                                     {formatIQD(item.periodPaid, lang)}
@@ -10751,16 +11164,32 @@ ACTION & TOOL CALLING RULES:
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedPatientId(pt.id);
-                                  setTimeout(() => setPatientDetailTab('payments'), 0);
-                                }}
-                                className="px-3 py-2.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shrink-0 shadow-sm"
-                              >
-                                {t('الملف والدفعات', 'Chart & Pay')}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditPatient(pt)}
+                                  className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300"
+                                  title={t('تعديل بيانات المريض', 'Edit Patient Info')}
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openPatientChartTab(pt.id, 'payments')}
+                                  className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-extrabold shrink-0 shadow-sm"
+                                >
+                                  {t('الدفعات', 'Pay')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openPrintReceipt(pt, item.nextApt || item.lastApt)}
+                                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shrink-0 shadow-sm"
+                                  title={t('طباعة وصل قبض', 'Print Receipt')}
+                                >
+                                  <Printer className="w-3.5 h-3.5 text-teal-300" />
+                                  <span>{t('وصل', 'Receipt')}</span>
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
@@ -11059,10 +11488,7 @@ ACTION & TOOL CALLING RULES:
 
                           {/* IQD Financial Bar (Tap to Edit Total & Paid Directly) */}
                           <div
-                            onClick={() => {
-                              setSelectedPatientId(pt.id);
-                              setTimeout(() => setPatientDetailTab('payments'), 0);
-                            }}
+                            onClick={() => openPatientChartTab(pt.id, 'payments')}
                             title={t('اضغط لتعديل المبلغ الكلي أو المدفوع', 'Tap to edit Total or Paid amount')}
                             className="mt-3 grid grid-cols-3 gap-2 text-center bg-slate-50 hover:bg-teal-50/50 cursor-pointer p-2.5 rounded-xl border border-slate-200 hover:border-teal-300 transition text-xs"
                           >
@@ -11096,11 +11522,28 @@ ACTION & TOOL CALLING RULES:
                               {t('+ موعد', '+ Appt')}
                             </button>
                             <button
+                              type="button"
+                              onClick={() => openPatientChartTab(pt.id, 'payments')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-200 text-xs font-extrabold"
+                            >
+                              <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                              <span>{t('الدفعات', 'Payments')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openPrintReceipt(pt)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0f2942] text-white hover:bg-[#163a5c] text-xs font-extrabold shadow-sm"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-teal-300" />
+                              <span>{t('طباعة وصل', 'Print Receipt')}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openWhatsAppReminder(pt, null, 'payment')}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
-                              <span>{t('كشف حساب', 'Statement')}</span>
+                              <span>{t('واتساب', 'WhatsApp')}</span>
                             </button>
                           </div>
 
@@ -11416,7 +11859,9 @@ ACTION & TOOL CALLING RULES:
                                 </div>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {renderQuickPatientControls(pt, apt)}
+
                                 <select
                                   value={apt.status}
                                   onChange={(e) => updateAppointmentStatus(apt.id, e.target.value)}
@@ -11436,7 +11881,7 @@ ACTION & TOOL CALLING RULES:
                                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
                                   >
                                     <MessageCircle className="w-3.5 h-3.5" />
-                                    <span>{t('تذكير واتساب', 'Remind')}</span>
+                                    <span>{t('واتساب', 'Remind')}</span>
                                   </button>
                                 )}
 
@@ -11606,6 +12051,37 @@ ACTION & TOOL CALLING RULES:
                                         </button>
                                       )}
                                     </div>
+                                    {pt && (
+                                      <div
+                                        className="grid grid-cols-3 gap-1 pt-1"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditPatient(pt)}
+                                          className="py-1 rounded-lg bg-white/95 hover:bg-white text-slate-700 text-[9.5px] font-extrabold border border-slate-300 text-center"
+                                          title={t('تعديل بيانات المريض', 'Edit Patient Info')}
+                                        >
+                                          ✎ {t('بيانات', 'Info')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openPatientChartTab(pt.id, 'payments')}
+                                          className="py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-950 text-[9.5px] font-extrabold border border-amber-300 text-center"
+                                          title={t('تعديل الدفعات', 'Payments')}
+                                        >
+                                          💰 {t('الدفعات', 'Pay')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openPrintReceipt(pt, apt)}
+                                          className="py-1 rounded-lg bg-[#0f2942] hover:bg-[#163a5c] text-white text-[9.5px] font-extrabold text-center"
+                                          title={t('طباعة وصل', 'Print Receipt')}
+                                        >
+                                          🖨️ {t('وصل', 'Receipt')}
+                                        </button>
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -11846,7 +12322,8 @@ ACTION & TOOL CALLING RULES:
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  {renderQuickPatientControls(pt, apt, true)}
                                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${st.cls}`}>
                                     {lang === 'ar' ? st.ar : st.en}
                                   </span>
@@ -11963,16 +12440,19 @@ ACTION & TOOL CALLING RULES:
                                     {apts.length} {t('مواعيد', 'appts')}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => openBookAppointment({ patientId: pt.id })}
-                                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-white text-xs font-bold ${
-                                    isBeautyPt ? 'bg-purple-600 hover:bg-purple-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                                  }`}
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>{t('+ موعد جديد للمريض', '+ New Appt')}</span>
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {renderQuickPatientControls(pt, apts[0])}
+                                  <button
+                                    type="button"
+                                    onClick={() => openBookAppointment({ patientId: pt.id })}
+                                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-white text-xs font-bold ${
+                                      isBeautyPt ? 'bg-purple-600 hover:bg-purple-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                                    }`}
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>{t('+ موعد جديد', '+ New Appt')}</span>
+                                  </button>
+                                </div>
                               </div>
 
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -12115,7 +12595,8 @@ ACTION & TOOL CALLING RULES:
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {renderQuickPatientControls(pt, apt)}
                             <select
                               value={apt.status}
                               onChange={(e) => updateAppointmentStatus(apt.id, e.target.value)}
@@ -12133,7 +12614,7 @@ ACTION & TOOL CALLING RULES:
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-200"
                             >
                               <ArrowRightLeft className="w-3.5 h-3.5" />
-                              {t('نقل ليوم آخر', 'Transfer Day')}
+                              {t('نقل', 'Move')}
                             </button>
                             {pt && (
                               <button
@@ -12255,8 +12736,9 @@ ACTION & TOOL CALLING RULES:
                     </div>
                   </div>
 
-                  {/* Quick Confirmation & Patient Reminder Controls */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {/* Quick Confirmation, Edit Info/Payments, Print Receipt & Patient Reminder Controls */}
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {renderQuickPatientControls(pt, apt, true)}
                     {apt.status !== 'confirmed' ? (
                       <button
                         type="button"
@@ -12600,8 +13082,10 @@ ACTION & TOOL CALLING RULES:
                           <p className="text-xs text-slate-600 mt-1">{fu.note}</p>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {renderQuickPatientControls(pt, null, true)}
                           <button
+                            type="button"
                             onClick={() => toggleFollowUpComplete(fu.id)}
                             className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
                               fu.completed ? 'bg-slate-100 text-slate-600' : 'bg-teal-600 text-white'
@@ -14363,13 +14847,36 @@ ACTION & TOOL CALLING RULES:
                   )}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPatientId(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openEditPatient(selectedPatient)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold border border-slate-200"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{t('تعديل معلومات المريض', 'Edit Info')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrintReceipt(selectedPatient, null, null, {
+                      total: parseIQDNumber(financialEditDraft.totalAmount),
+                      paid: parseIQDNumber(financialEditDraft.paidAmount),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shadow-sm"
+                >
+                  <Printer className="w-3.5 h-3.5 text-teal-300" />
+                  <span>{t('طباعة وصل', 'Print Receipt')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPatientId(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Quick Patient Appointments Strip Inside Patient File */}
@@ -15793,7 +16300,28 @@ ${snippet}` : snippet,
                             />
                           </div>
 
-                          <div className="flex justify-end">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={financialSaving}
+                              onClick={async () => {
+                                const nextTotal = parseIQDNumber(financialEditDraft.totalAmount);
+                                const nextPaid = parseIQDNumber(financialEditDraft.paidAmount);
+                                const prevPaid = Number(selectedPatient.paidAmount) || 0;
+                                const delta = Math.max(0, nextPaid - prevPaid);
+                                await handleSavePatientFinancials(selectedPatient);
+                                openPrintReceipt(
+                                  selectedPatient,
+                                  null,
+                                  delta > 0 ? delta : nextPaid,
+                                  { total: nextTotal, paid: nextPaid }
+                                );
+                              }}
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+                            >
+                              <Printer className="w-4 h-4" />
+                              <span>{t('حفظ وطباعة وصل قبض فوراً', 'Save & Print Receipt')}</span>
+                            </button>
                             <button
                               type="button"
                               disabled={financialSaving}
@@ -15877,6 +16405,19 @@ ${snippet}` : snippet,
             {/* Footer Actions: Save Specialty Chart + WhatsApp Balance + Copy SQL */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 shrink-0">
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrintReceipt(selectedPatient, null, null, {
+                      total: parseIQDNumber(financialEditDraft.totalAmount),
+                      paid: parseIQDNumber(financialEditDraft.paidAmount),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shadow-sm"
+                >
+                  <Printer className="w-4 h-4 text-teal-300" />
+                  <span>{t('طباعة وصل قبض', 'Print Receipt')}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => openWhatsAppReminder(selectedPatient, null, 'payment')}
@@ -16023,36 +16564,47 @@ ${snippet}` : snippet,
                   {t('ابحث عن اسم المريض المسجل أو رقم هاتفه *', 'Search Registered Patient by Name or Phone *')}
                 </label>
 
-                {/* Currently Selected Patient Badge */}
-                {appointmentModal.data.patientId && patientMap[appointmentModal.data.patientId] && (
-                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-300 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-extrabold text-[#0f2942] truncate">
-                          {patientMap[appointmentModal.data.patientId].fullName}
-                        </p>
-                        <p className="text-[11px] text-teal-800 font-mono" dir="ltr">
-                          {patientMap[appointmentModal.data.patientId].phone}
-                        </p>
+                {/* Currently Selected Patient Badge + Instant Edit Info / Payments / Print Receipt */}
+                {appointmentModal.data.patientId && patientMap[appointmentModal.data.patientId] && (() => {
+                  const selPt = patientMap[appointmentModal.data.patientId];
+                  const selPay = getPaymentMeta(selPt);
+                  return (
+                    <div className="p-3 rounded-xl bg-teal-50 border border-teal-300 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-extrabold text-[#0f2942] truncate">
+                              {selPt.fullName}
+                            </p>
+                            <p className="text-[11px] text-teal-800 font-mono" dir="ltr">
+                              {selPt.phone} • {t('المدفوع:', 'Paid:')} {formatIQD(selPay.paid, lang)} / {formatIQD(selPay.total, lang)}
+                            </p>
+                          </div>
+                        </div>
+                        {appointmentModal.mode === 'add' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppointmentModal({
+                                ...appointmentModal,
+                                data: { ...appointmentModal.data, patientId: '' },
+                              });
+                              setAptPatientSearch('');
+                              setAptPatientDropdownOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold shrink-0"
+                          >
+                            {t('تغيير المريض', 'Change')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-teal-200/70">
+                        {renderQuickPatientControls(selPt, appointmentModal.data)}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAppointmentModal({
-                          ...appointmentModal,
-                          data: { ...appointmentModal.data, patientId: '' },
-                        });
-                        setAptPatientSearch('');
-                        setAptPatientDropdownOpen(true);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold shrink-0"
-                    >
-                      {t('تغيير المريض', 'Change')}
-                    </button>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Live Search Input + Filtered Results List */}
                 {(!appointmentModal.data.patientId || aptPatientDropdownOpen) && (
@@ -17658,6 +18210,322 @@ ${snippet}` : snippet,
                     : t('تأكيد واستعادة البيانات الآن', 'Restore Backup Now')}
                 </span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DIRECT PRINTABLE CLINIC RECEIPT (A5/A4 SHEET & 80mm THERMAL POS ROLL) */}
+      {receiptModal && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/65 flex items-start justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4 my-3 sm:my-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-[#0f2942] text-white flex items-center justify-center shrink-0">
+                  <Printer className="w-5 h-5 text-teal-300" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-[#0f2942]">
+                    {t('إصدار وطباعة وصل قبض رسمي للمريض', 'Issue & Print Official Patient Receipt')}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      'راجع أو عدّل تفاصيل الوصل ثم اضغط (طباعة الوصل الآن) للطباعة المباشرة أو حفظه كملف PDF',
+                      'Review or edit any field below, then click Print Receipt Now for direct printing or Save as PDF'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptModal(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Paper Size Switcher: A5/A4 Standard Clinic Sheet vs 80mm Thermal Cashier Roll */}
+            <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setReceiptModal({ ...receiptModal, paperSize: 'a5' })}
+                className={`py-2 px-3 rounded-lg text-xs font-extrabold transition ${
+                  receiptModal.paperSize === 'a5'
+                    ? 'bg-[#0f2942] text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white/60'
+                }`}
+              >
+                📄 {t('وصل عيادة رسمي (ورق A5 / A4)', 'Standard Clinic Receipt (A5 / A4)')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptModal({ ...receiptModal, paperSize: 'thermal80' })}
+                className={`py-2 px-3 rounded-lg text-xs font-extrabold transition ${
+                  receiptModal.paperSize === 'thermal80'
+                    ? 'bg-teal-700 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white/60'
+                }`}
+              >
+                🧾 {t('طابعة كاشير حرارية (80mm)', 'Thermal Cashier Printer (80mm)')}
+              </button>
+            </div>
+
+            {/* Editable Patient, Doctor, Method & Receipt Number */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('اسم المريض', 'Patient Name')}
+                </label>
+                <input
+                  type="text"
+                  value={receiptModal.patientName}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, patientName: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('الطبيب المعالج', 'Treating Doctor')}
+                </label>
+                <input
+                  type="text"
+                  value={receiptModal.doctorName}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, doctorName: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('طريقة الدفع', 'Payment Method')}
+                </label>
+                <select
+                  value={receiptModal.paymentMethod}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, paymentMethod: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                >
+                  <option value={t('نقدي (Cash)', 'Cash')}>{t('نقدي (Cash)', 'Cash')}</option>
+                  <option value="SuperQi / Qi Card">SuperQi / Qi Card</option>
+                  <option value="ZainCash">ZainCash</option>
+                  <option value="MasterCard / POS">MasterCard / POS</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('تاريخ الوصل', 'Receipt Date')}
+                </label>
+                <input
+                  type="date"
+                  value={receiptModal.issueDate}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, issueDate: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                {t('تفاصيل الإجراء العلاجي / الخدمة المطبوعة في الوصل', 'Treatment / Service Description on Receipt')}
+              </label>
+              <input
+                type="text"
+                value={receiptModal.serviceDescription}
+                onChange={(e) => setReceiptModal({ ...receiptModal, serviceDescription: e.target.value })}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+              />
+            </div>
+
+            {/* Editable Amounts on Receipt */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('المبلغ الكلي للعلاج (د.ع)', 'Total Treatment Cost (IQD)')}
+                </label>
+                <input
+                  type="number"
+                  dir="ltr"
+                  value={receiptModal.totalAmountIQD}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, totalAmountIQD: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-extrabold bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-emerald-800 mb-1">
+                  {t('الدفعة المستلمة بهذا الوصل (د.ع)', 'Received Now (IQD)')}
+                </label>
+                <input
+                  type="number"
+                  dir="ltr"
+                  value={receiptModal.thisPaymentIQD}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, thisPaymentIQD: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-400 text-xs font-extrabold bg-emerald-50 text-emerald-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-teal-800 mb-1">
+                  {t('إجمالي المدفوع حتى الآن (د.ع)', 'Total Paid to Date (IQD)')}
+                </label>
+                <input
+                  type="number"
+                  dir="ltr"
+                  value={receiptModal.paidAmountIQD}
+                  onChange={(e) => setReceiptModal({ ...receiptModal, paidAmountIQD: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-extrabold bg-white"
+                />
+              </div>
+            </div>
+
+            {/* Live Visual Preview of the Printed Receipt */}
+            <div className="p-4 rounded-2xl border-2 border-[#0f2942]/30 bg-white shadow-inner text-xs space-y-2.5">
+              <div className="flex items-start justify-between border-b-2 border-[#0f2942] pb-2.5">
+                <div>
+                  <p className="font-extrabold text-sm sm:text-base text-[#0f2942]">🦷 {currentClinic.name}</p>
+                  <p className="text-[11px] text-slate-600">
+                    {receiptModal.doctorName}
+                    {receiptModal.doctorSpecialty ? ` — ${receiptModal.doctorSpecialty}` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500" dir="ltr">
+                    {currentClinic.phone}
+                  </p>
+                </div>
+                <div className="text-left font-mono text-[11px] text-slate-600" dir="ltr">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#0f2942] text-white font-extrabold text-[10px] mb-1">
+                    {receiptModal.receiptNo}
+                  </span>
+                  <div>{receiptModal.issueDate}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>
+                  {t('المريض:', 'Patient:')} <strong className="text-[#0f2942]">{receiptModal.patientName}</strong>
+                </span>
+                <span>
+                  {t('طريقة الدفع:', 'Method:')} <strong>{receiptModal.paymentMethod}</strong>
+                </span>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <span className="text-[10px] text-slate-500 block">{t('الإجراء العلاجي:', 'Procedure:')}</span>
+                <strong className="text-[#0f2942]">{receiptModal.serviceDescription}</strong>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center pt-1">
+                <div className="bg-slate-50 p-2 rounded-xl border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">{t('المبلغ الكلي', 'Total Cost')}</span>
+                  <strong className="text-slate-800">{formatIQD(receiptModal.totalAmountIQD, lang)}</strong>
+                </div>
+                <div className="bg-emerald-50 p-2 rounded-xl border border-emerald-300 text-emerald-900">
+                  <span className="block text-[10px] font-bold">{t('المستلم الآن', 'Received Now')}</span>
+                  <strong className="font-extrabold">{formatIQD(receiptModal.thisPaymentIQD, lang)}</strong>
+                </div>
+                <div className="bg-teal-50 p-2 rounded-xl border border-teal-200 text-teal-900">
+                  <span className="block text-[10px]">{t('إجمالي المدفوع', 'Total Paid')}</span>
+                  <strong>{formatIQD(receiptModal.paidAmountIQD, lang)}</strong>
+                </div>
+                <div className="bg-amber-50 p-2 rounded-xl border border-amber-200 text-amber-900">
+                  <span className="block text-[10px]">{t('المتبقي', 'Remaining')}</span>
+                  <strong>
+                    {formatIQD(
+                      Math.max(
+                        0,
+                        parseIQDNumber(receiptModal.totalAmountIQD) - parseIQDNumber(receiptModal.paidAmountIQD)
+                      ),
+                      lang
+                    )}
+                  </strong>
+                </div>
+              </div>
+
+              {receiptModal.nextAptText && (
+                <div className="px-3 py-1.5 rounded-lg bg-teal-50/70 border border-teal-200 text-[11px] font-bold text-teal-900">
+                  📅 {t('الموعد القادم:', 'Next Appointment:')} {receiptModal.nextAptText}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer: Adjust Balance in DB + WhatsApp Digital Receipt + Direct Print */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                {receiptModal.patientId && patientMap[receiptModal.patientId] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ptId = receiptModal.patientId;
+                      setReceiptModal(null);
+                      openPatientChartTab(ptId, 'payments');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-extrabold"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                    <span>{t('تعديل رصيد المريض بالنظام', 'Edit Saved Balance')}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanPh = formatIraqiWhatsAppPhone(receiptModal.patientPhone);
+                    if (!cleanPh) {
+                      notify('رقم هاتف المريض غير صالح لواتساب', 'Invalid patient phone for WhatsApp', 'error');
+                      return;
+                    }
+                    const rem = Math.max(
+                      0,
+                      parseIQDNumber(receiptModal.totalAmountIQD) - parseIQDNumber(receiptModal.paidAmountIQD)
+                    );
+                    const msg =
+                      lang === 'ar'
+                        ? `🧾 *وصل قبض إلكتروني — ${currentClinic.name}*\nرقم الوصل: ${receiptModal.receiptNo}\nالتاريخ: ${receiptModal.issueDate}\nالمريض: ${receiptModal.patientName}\nالطبيب المعالج: ${receiptModal.doctorName}\nالإجراء: ${receiptModal.serviceDescription}\n\n• المبلغ الكلي: ${formatIQD(
+                            receiptModal.totalAmountIQD,
+                            'ar'
+                          )}\n• الدفعة المستلمة بهذا الوصل: ${formatIQD(
+                            receiptModal.thisPaymentIQD,
+                            'ar'
+                          )}\n• إجمالي المدفوع: ${formatIQD(
+                            receiptModal.paidAmountIQD,
+                            'ar'
+                          )}\n• المتبقي: ${formatIQD(rem, 'ar')}${
+                            receiptModal.nextAptText ? `\n📅 الموعد القادم: ${receiptModal.nextAptText}` : ''
+                          }\n\nنتمنى لكم دوام الصحة والعافية!`
+                        : `🧾 *Payment Receipt — ${currentClinic.name}*\nReceipt #: ${receiptModal.receiptNo}\nDate: ${receiptModal.issueDate}\nPatient: ${receiptModal.patientName}\nDoctor: ${receiptModal.doctorName}\nTreatment: ${receiptModal.serviceDescription}\n\n• Total Cost: ${formatIQD(
+                            receiptModal.totalAmountIQD,
+                            'en'
+                          )}\n• Received Now: ${formatIQD(
+                            receiptModal.thisPaymentIQD,
+                            'en'
+                          )}\n• Total Paid: ${formatIQD(
+                            receiptModal.paidAmountIQD,
+                            'en'
+                          )}\n• Remaining: ${formatIQD(rem, 'en')}${
+                            receiptModal.nextAptText ? `\n📅 Next Appointment: ${receiptModal.nextAptText}` : ''
+                          }`;
+                    window.open(`https://wa.me/${cleanPh}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t('إرسال الوصل واتساب', 'WhatsApp Receipt')}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReceiptModal(null)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  {t('إغلاق', 'Close')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintReceiptNow}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0f2942] hover:bg-[#163a5c] text-white text-xs font-extrabold shadow-md"
+                >
+                  <Printer className="w-4 h-4 text-teal-300" />
+                  <span>{t('طباعة الوصل الآن / حفظ PDF', 'Print Receipt Now / Save PDF')}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
